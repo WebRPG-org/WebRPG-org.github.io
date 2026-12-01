@@ -85,6 +85,7 @@ const availableLanguageCodes = [...new Set(game.languages)];
         <span class="detail-section-count">{game.instances.length}</span>
       </div>
       <div class="instance-list">
+        {game.instances.length === 0 && <span class="instance-unavailable">{copy.unavailable}</span>}
         {game.instances.map((item, index) => <div class="instance-card">
           <div class="instance-main">
             <p class="instance-index">#{String(index + 1).padStart(2, "0")}</p>
