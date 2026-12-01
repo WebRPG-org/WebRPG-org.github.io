@@ -169,7 +169,7 @@ try {
   });
   await check("React search island lazy-loads full catalog, including last paginated game",async()=>{
     await page.goto(http("/en/"),{waitUntil:"domcontentloaded"});
-    await page.locator(".search-bar-button").click();
+    await page.locator("astro-island:not([ssr]) .search-bar-button").click();
     await page.locator(".search-panel .search-head input").waitFor({state:"visible",timeout:20000});
     await page.waitForFunction(()=>document.querySelector(".result-count")!==null,{timeout:25000});
     const last=[...gameCatalog.games].sort((a,b)=>a.titleByLocale.en.localeCompare(b.titleByLocale.en,"en",{sensitivity:"base",numeric:true})||a.slug.localeCompare(b.slug)).at(-1);
@@ -180,7 +180,7 @@ try {
     assert.equal(await page.locator(".search-panel").count(),0);
   });
   await check("Search combined language / genre filters and adult classification opt-in",async()=>{
-    await page.locator(".search-bar-button").click();
+    await page.locator("astro-island:not([ssr]) .search-bar-button").click();
     await page.waitForFunction(()=>!!document.querySelector(".result-count"),{timeout:20000});
     const selects=page.locator(".search-filters select");
     await selects.nth(1).selectOption("pt");
@@ -202,7 +202,7 @@ try {
   });
   await check("Search has reachable results beyond first 60 and never hijacks select or IME Enter", async()=>{
     await page.goto(http("/en/"),{waitUntil:"domcontentloaded"});
-    await page.locator(".search-bar-button").click();
+    await page.locator("astro-island:not([ssr]) .search-bar-button").click();
     await page.locator(".result-count").waitFor({state:"visible",timeout:20000});
     const count=Number((await page.locator(".result-count").innerText()).match(/\d+/)[0]);
     assert(count>60);

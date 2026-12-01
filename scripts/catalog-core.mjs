@@ -3,6 +3,8 @@
 export const LOCALES = ["en", "zh-Hans", "ja"];
 export const PAGE_SIZE = 36;
 export const RESERVED = ["en", "zh-hans", "ja", "page", "game", "tags", "languages", "assets", "data", "search", "_astro", "fonts", "nsfw"];
+// Known Index lifecycle states; unexpected values remain schema errors.
+const INACTIVE_INTERNAL_STATUSES = new Set(["indexed", "forked", "pending", "check_error", "invalid_structure", "deleted_invalid_structure", "duplicate_name", "hidden", "skipped_large", "unavailable", "retry_exhausted"]);
 const TITLE_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 // Editorial placeholder text must not be published as factual copy; it is not an indexability gate.
 const BAD_COPY = /待审核|示例内容|占位|placeholder|lorem ipsum|to be reviewed|sample text|未审核|仮文|ダミー/i;
@@ -122,18 +124,23 @@ export function normalizeCatalog(registry, list, source = {}) {
         must(!!sourceInstance, "Game " + key + " references missing list ID: " + id);
         must(sourceInstance.meta?.gameSlug === key, "Game slug mismatch for " + id);
         must(sourceInstance.meta?.playable === true, "Non-playable linked instance: " + id);
-        must(sourceInstance.status === "verified", "Unverified linked instance: " + id);
-        const playUrl = validUrl(sourceInstance.pagesUrl);
-        must(playUrl && new URL(playUrl).hostname === "webrpg.org" && new URL(playUrl).pathname.startsWith("/" + encodeURIComponent(sourceInstance.forkName) + "/"), "Invalid original runtime URL: " + id);
+        const verified = sourceInstance.status === "verified";
+        must(verified || INACTIVE_INTERNAL_STATUSES.has(sourceInstance.status), "Unknown linked instance status: " + id);
+        // Runtime fields are deliberately removed by Index when verification fails.
+        // Do not publish stale links, but retain the editorial association.
+        const playUrl = verified ? validUrl(sourceInstance.pagesUrl) : "";
+        if (verified) must(playUrl && new URL(playUrl).hostname === "webrpg.org" && new URL(playUrl).pathname.startsWith("/" + encodeURIComponent(sourceInstance.forkName) + "/"), "Invalid original runtime URL: " + id);
         const needsReview = !!(sourceInstance.meta.reviewedSourceHeadSha && sourceInstance.sourceHeadSha && sourceInstance.meta.reviewedSourceHeadSha !== sourceInstance.sourceHeadSha);
         if (typeof entry.nsfw === "boolean" && typeof sourceInstance.meta.nsfw === "boolean") {
           must(entry.nsfw === sourceInstance.meta.nsfw, "NSFW classification mismatch for " + id);
         }
+        if (!verified) warnings.push({ code: "instance-unavailable", slug: key, instanceId: id });
+        if (sourceInstance.status === "hidden") continue;
         if (needsReview) warnings.push({ code: "source-changed", slug: key, instanceId: id });
         game.instances.push({
           type: "internal", id, title: entry.title, languages, nsfw: boolUnknown(entry.nsfw ?? sourceInstance.meta.nsfw),
-          playUrl, coverUrl: safeCover(sourceInstance.cover) || game.mediaCover, available: sourceInstance.reachable === false ? false : true,
-          needsReview, sourceRepoUrl: validUrl(sourceInstance.repo), engine: safeString(sourceInstance.engine),
+          playUrl, coverUrl: (verified ? safeCover(sourceInstance.cover) : null) || game.mediaCover, available: verified && sourceInstance.reachable !== false,
+          needsReview: !verified || needsReview, sourceRepoUrl: verified ? validUrl(sourceInstance.repo) : null, engine: safeString(sourceInstance.engine),
           forkName: sourceInstance.forkName,
         });
       } else {
@@ -150,7 +157,7 @@ export function normalizeCatalog(registry, list, source = {}) {
       }
     }
     delete game.rawInstances;
-    must(game.instances.length, "No instances linked to " + key);
+    // A work with only manually hidden instances retains its editorial page, but no public version.
     if (game.nsfw === "unknown" || game.instances.some((i) => i.nsfw === "unknown")) {
       game.nsfw = game.instances.some((i) => i.nsfw === true) ? true : "unknown";
     } else if (game.instances.some((i) => i.nsfw === true)) game.nsfw = true;

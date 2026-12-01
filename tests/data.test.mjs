@@ -55,6 +55,29 @@ test("bidirectional linkage, playable state, ID ownership and path reservation f
   assert.throws(()=>normalize(x,[{...listEntry,forkName:"assets"}]),/collides/);
 });
 
+test("linked instance lifecycle preserves the work and suppresses stale runtime links", () => {
+  for (const status of ["indexed", "check_error", "unavailable", "retry_exhausted", "invalid_structure", "skipped_large", "duplicate_name"]) {
+    for (const pagesUrl of [undefined, listEntry.pagesUrl]) {
+      const catalog=normalize(fixture(),[{...listEntry,status,pagesUrl,cover:"https://webrpg.org/old.png"}]);
+      const game=catalog.games[0], instance=game.instances[0];
+      assert.equal(instance.available,false,status);
+      assert.equal(instance.playUrl,"");
+      assert.equal(instance.coverUrl,null);
+      assert.equal(game.indexable.en,false);
+      assert(catalog.warnings.some(w=>w.code==="instance-unavailable"));
+    }
+  }
+  const hidden=normalize(fixture(),[{...listEntry,status:"hidden"}]).games[0];
+  assert.equal(hidden.instances.length,0);
+  assert.equal(hidden.indexable.en,false);
+  assert.equal(normalize().games[0].indexable.en,true);
+  assert.throws(()=>normalize(fixture(),[{...listEntry,status:"typo"}]),/Unknown linked instance status/);
+  assert.throws(()=>normalize(fixture(),[{...listEntry,pagesUrl:undefined}]),/Invalid original runtime URL/);
+  const mixed=fixture();
+  mixed.games.fixture.instances.push({type:"external",title:"Other",url:"https://example.org/game",available:true,languages:["en"]});
+  assert.equal(normalize(mixed,[{...listEntry,status:"unavailable"}]).games[0].indexable.en,true);
+});
+
 test("explicit boolean NSFW differences between games and list must stop the build", () => {
   const x=fixture();
   x.games.fixture.instances[0].nsfw=true;
