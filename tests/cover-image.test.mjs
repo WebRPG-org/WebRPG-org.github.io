@@ -12,10 +12,12 @@ const hosted = "https://webrpg.org/images/aiyoku-no-eustia.jpg";
 test("static WebRPG cover URLs generate stable, width-specific image-proxy paths", () => {
   assert.equal(optimizedCoverUrl(fork, 384),
     "https://i.ravelloh.com/webrpg.org/Destiny236-Narcissuweb/cover.png?w=384");
-  assert.equal(optimizedCoverUrl(hosted, 750),
-    "https://i.ravelloh.com/webrpg.org/images/aiyoku-no-eustia.jpg?w=750");
+  assert.equal(optimizedCoverUrl(hosted, 640),
+    "https://i.ravelloh.com/webrpg.org/images/aiyoku-no-eustia.jpg?w=640");
   assert.equal(coverSrcSet(fork, CARD_COVER_WIDTHS)?.split(", ").length, CARD_COVER_WIDTHS.length);
   assert.equal(coverSrcSet(hosted, DETAIL_COVER_WIDTHS)?.split(", ").length, DETAIL_COVER_WIDTHS.length);
+  assert.deepEqual(CARD_COVER_WIDTHS, [384, 640, 1080]);
+  assert.deepEqual(DETAIL_COVER_WIDTHS, [640, 1080]);
   assert.match(CARD_COVER_SIZES, /vw/);
   assert.match(DETAIL_COVER_SIZES, /500px/);
 });

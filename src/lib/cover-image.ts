@@ -3,10 +3,10 @@
  * Original Index URLs remain unchanged for metadata and fallback.
  */
 const allowedPath = /^\/(?:[A-Za-z0-9][A-Za-z0-9._-]*-[A-Za-z0-9._-]+\/cover\.png|images\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|webp))$/;
-const allowedWidths = new Set([384, 640, 750, 1080, 1200, 1920]);
+const allowedWidths = new Set([384, 640, 1080]);
 
-export const CARD_COVER_WIDTHS = [384, 640, 750, 1080, 1200] as const;
-export const DETAIL_COVER_WIDTHS = [640, 750, 1080, 1200, 1920] as const;
+export const CARD_COVER_WIDTHS = [384, 640, 1080] as const;
+export const DETAIL_COVER_WIDTHS = [640, 1080] as const;
 
 /** Match actual auto-fill grid breakpoints, not image intrinsic dimensions. */
 export const CARD_COVER_SIZES =
