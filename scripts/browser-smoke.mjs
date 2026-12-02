@@ -135,10 +135,10 @@ try {
           currentSrc:el.currentSrc,displayWidth:el.getBoundingClientRect().width,
         }));
         assert(info.src.includes("?w=384"),JSON.stringify(info));
-        assert(info.srcSet.split(", ").length>=4,"Image should provide multiple width candidates");
+        assert.deepEqual(info.srcSet.split(", ").map(candidate=>Number(candidate.match(/(\d+)w$/)[1])),[384,640,1080],"Card must use the reduced width set");
         assert(info.sizes.includes("vw"),"Sizes must describe actual viewport/layout breakpoints");
         const selected=Number(new URL(info.currentSrc).searchParams.get("w"));
-        assert([384,640,750,1080,1200].includes(selected),JSON.stringify(info));
+        assert([384,640,1080].includes(selected),JSON.stringify(info));
         assert(selected >= Math.round(info.displayWidth*dpr*.7),"Selected resource should cover DPR: "+JSON.stringify(info));
         choices.push({viewportWidth,dpr,selected});
       } finally {await context.close();}
@@ -149,7 +149,7 @@ try {
     await page.goto(http("/en/game/"+example.slug+"/"),{waitUntil:"domcontentloaded"});
     const cover=page.locator(".detail-cover .cover-image");
     assert((await cover.getAttribute("src")).includes("i.ravelloh.com/webrpg.org/"));
-    assert((await cover.getAttribute("srcset")).includes("1920w"),"Detail artwork should offer a sharper large-screen source");
+    assert.deepEqual((await cover.getAttribute("srcset")).split(", ").map(candidate=>Number(candidate.match(/(\d+)w$/)[1])),[640,1080],"Detail must use the reduced width set");
     assert((await cover.getAttribute("sizes")).includes("500px"));
     assert.equal(await page.locator('meta[property="og:image"]').getAttribute("content"),example.coverUrl,
       "Canonical social metadata should retain the original immutable source");
