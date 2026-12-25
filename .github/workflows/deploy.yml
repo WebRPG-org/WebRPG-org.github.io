@@ -61,7 +61,7 @@ jobs:
       - name: Validate snapshot, full catalog, HTML/SEO and legacy route reservation
         if: (github.event_name != 'schedule' && !inputs.scheduled_poll) || steps.index_poll.outputs.should_build == 'true'
         env:
-          INDEX_REF: ${{ inputs.index_ref || github.event.client_payload.index_ref || steps.index_poll.outputs.index_sha || '' }}
+          INDEX_REF: ${{ inputs.index_ref || github.event.client_payload.index_ref || steps.index_poll.outputs.index_sha || 'latest' }}
           ASTRO_TELEMETRY_DISABLED: '1'
         run: npm run ci
       - name: Compare published catalog with fully validated build

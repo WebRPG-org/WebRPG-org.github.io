@@ -1,12 +1,40 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
+export const PIN_FILE = "index-ref.pin";
 export const sha256 = (value) => createHash("sha256").update(value).digest("hex");
-export function resolveIndexRef() {
-  const explicit = process.env.INDEX_REF?.trim();
-  const sha = explicit || execFileSync("git", ["ls-remote", "https://github.com/WebRPG-org/index.git", "refs/heads/main"], { encoding: "utf8", timeout: 30000 }).split(/\s+/)[0];
+
+export function readPinnedIndexRef(cwd = process.cwd()) {
+  const pinned = readFileSync(join(cwd, PIN_FILE), "utf8").trim();
+  if (!/^[0-9a-f]{40}$/i.test(pinned)) {
+    throw new Error(PIN_FILE + " must contain an exact 40-character commit SHA");
+  }
+  return pinned.toLowerCase();
+}
+
+export function lookupLiveIndexRef() {
+  const sha = execFileSync(
+    "git",
+    ["ls-remote", "https://github.com/WebRPG-org/index.git", "refs/heads/main"],
+    { encoding: "utf8", timeout: 30000 },
+  ).split(/\s+/)[0];
+  if (!/^[0-9a-f]{40}$/i.test(sha)) {
+    throw new Error("Live WebRPG-org/index refs/heads/main did not resolve to a 40-character commit SHA");
+  }
+  return sha.toLowerCase();
+}
+
+export function resolveIndexRef({
+  envRef = process.env.INDEX_REF,
+  cwd = process.cwd(),
+  lookupLive = lookupLiveIndexRef,
+} = {}) {
+  const explicit = typeof envRef === "string" ? envRef.trim() : "";
+  if (explicit.toLowerCase() === "latest") return lookupLive();
+  const sha = explicit || readPinnedIndexRef(cwd);
   if (!/^[0-9a-f]{40}$/i.test(sha)) throw new Error("INDEX_REF must resolve to an exact 40-character commit SHA");
   return sha.toLowerCase();
 }

@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { shouldBuildSnapshot, shouldPublishBuild, fetchPublishedManifest } from "../scripts/check-index-update.mjs";
+import { PIN_FILE, readPinnedIndexRef, resolveIndexRef } from "../scripts/fetch-index.mjs";
 const frontend="a".repeat(40);
 const source="b".repeat(40);
 const next="c".repeat(40);
@@ -44,4 +48,25 @@ test("F11 manifest fetch checks structured HTTPS JSON without redirect",async()=
   });
   assert(checked);
   assert.equal(actual.catalogHash,catalogHash);
+});
+
+test("resolveIndexRef defaults to index-ref.pin, honors explicit SHAs, and supports INDEX_REF=latest",()=>{
+  const pinned=readPinnedIndexRef();
+  assert.match(pinned,/^[0-9a-f]{40}$/);
+  assert.equal(resolveIndexRef({envRef:""}),pinned);
+  assert.equal(resolveIndexRef({envRef:null}),pinned);
+  assert.equal(resolveIndexRef({envRef:source.toUpperCase()}),source);
+  let liveLookups=0;
+  assert.equal(resolveIndexRef({envRef:"latest",lookupLive:()=>{liveLookups++;return next;}}),next);
+  assert.equal(liveLookups,1);
+  assert.throws(()=>resolveIndexRef({envRef:"not-a-sha"}),/40-character commit SHA/);
+  const dir=mkdtempSync(join(tmpdir(),"webrpg-pin-"));
+  try {
+    writeFileSync(join(dir,PIN_FILE),next.toUpperCase()+"\n");
+    assert.equal(resolveIndexRef({envRef:"",cwd:dir}),next);
+    writeFileSync(join(dir,PIN_FILE),"invalid\n");
+    assert.throws(()=>readPinnedIndexRef(dir),/40-character commit SHA/);
+  } finally {
+    rmSync(dir,{recursive:true,force:true});
+  }
 });
