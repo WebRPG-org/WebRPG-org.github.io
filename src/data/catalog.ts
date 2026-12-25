@@ -1,5 +1,7 @@
 import snapshot from "../../.cache/catalog.json";
 import type { Locale } from "../i18n/ui";
+import { buildSeriesClusters, compareGames, selectSimilarGames } from "./similar-games";
+export { compareGames };
 export type Nsfw = boolean | "unknown";
 export type InstanceView = {
   type: "internal" | "external";
@@ -26,12 +28,7 @@ export type Catalog = {
 };
 export const catalog = snapshot as Catalog;
 export const gameBySlug = new Map(catalog.games.map((g) => [g.slug, g]));
-// The ordering must remain identical across en/zh-Hans/ja: popularity first, English title as the universal tie breaker.
-const englishCollator = new Intl.Collator("en", { sensitivity: "base", numeric: true });
-export const compareGames = (a: GameView, b: GameView): number =>
-  (b.popularity ?? -1) - (a.popularity ?? -1) ||
-  englishCollator.compare(a.titleByLocale.en, b.titleByLocale.en) ||
-  a.slug.localeCompare(b.slug, "en");
+const catalogSeriesClusters = buildSeriesClusters(catalog.games);
 export const sortedGames = (games: GameView[]): GameView[] => [...games].sort(compareGames);
 export const tags = [...new Set(catalog.games.flatMap((g) => [...g.genres, ...g.themes]))].sort();
 export const languages = [...new Set(catalog.games.flatMap((g) => g.languages))].sort();
@@ -44,19 +41,6 @@ export const pageCount = (games: GameView[]) => Math.ceil(games.length / 36);
 export const pageSlice = (games: GameView[], page: number) => games.slice((page - 1) * 36, page * 36);
 
 
-/** Same-age, shared-tag recommendations. Deterministic and entirely based on existing Game fields. */
-export const similarGames = (game: GameView, limit = 4): GameView[] => {
-  const genres = new Set(game.genres), themes = new Set(game.themes);
-  return catalog.games
-    .filter((other) => other.slug !== game.slug && other.nsfw === game.nsfw)
-    .map((other) => ({
-      game: other,
-      genreMatches: other.genres.filter((tag) => genres.has(tag)).length,
-      themeMatches: other.themes.filter((tag) => themes.has(tag)).length,
-    }))
-    .filter((item) => item.genreMatches + item.themeMatches > 0)
-    .sort((a,b) =>
-      (b.genreMatches * 4 + b.themeMatches * 2) - (a.genreMatches * 4 + a.themeMatches * 2) ||
-      compareGames(a.game, b.game)
-    ).slice(0,limit).map((item) => item.game);
-};
+/** Locale-aware, same-age, shared-tag recommendations with normalized scoring and series caps. */
+export const similarGames = (game: GameView, locale: Locale = "en", limit = 4): GameView[] =>
+  selectSimilarGames(catalog.games, game, locale, limit, catalogSeriesClusters);
