@@ -222,6 +222,58 @@ try {
     await input.dispatchEvent("compositionend");
     await page.locator(".search-head button").click();
   });
+  await check("Search supports localized CJK tags, multi-word/diacritic queries, exact-title ranking, and popularity-ordered filters", async()=>{
+    // 1. English: multi-word cross-field, diacritic folding, and exact title ranking ("Survival" at rank 1).
+    await page.goto(http("/en/"),{waitUntil:"domcontentloaded"});
+    await page.locator("astro-island:not([ssr]) .search-bar-button").click();
+    await page.locator(".result-count").waitFor({state:"visible",timeout:20000});
+    const input=page.locator(".search-head input");
+    await input.fill("horror rpg");
+    await page.waitForFunction(()=>document.querySelectorAll('.search-results a[role="option"]').length>0,{timeout:10000});
+    assert(await page.locator('.search-results a[role="option"]').count()>=10,"Expected multi-word cross-field hits for horror rpg");
+    await input.fill("1889: O Ultimo Imperio");
+    await page.locator('.search-results a[href="/en/game/1889-o-ultimo-imperio/"]').waitFor({state:"visible",timeout:10000});
+    await input.fill("Survival");
+    await page.waitForFunction(()=>document.querySelector('.search-results a[role="option"]')?.getAttribute("href")==="/en/game/survival/",{timeout:10000});
+    await page.screenshot({path:join(images,"search-en-survival.png"),fullPage:false});
+    await page.locator(".search-head button").click();
+
+    // 2. zh-Hans: CJK tag queries and popularity-ordered filtered browse (tag=rpg, language=zh-Hans).
+    await page.goto(http("/zh-Hans/"),{waitUntil:"domcontentloaded"});
+    await page.locator("astro-island:not([ssr]) .search-bar-button").click();
+    await page.locator(".result-count").waitFor({state:"visible",timeout:20000});
+    const zhInput=page.locator(".search-head input");
+    await zhInput.fill("视觉小说");
+    await page.waitForFunction(()=>document.querySelectorAll('.search-results a[role="option"]').length>0,{timeout:10000});
+    const vnCount=Number((await page.locator(".result-count").innerText()).match(/\d+/)[0]);
+    assert(vnCount>=gameCatalog.games.filter(g=>g.genres.includes("visual-novel")||g.themes.includes("visual-novel")).length,"Expected zh-Hans tag hits for 视觉小说");
+    await page.screenshot({path:join(images,"search-zh-visual-novel.png"),fullPage:false});
+    await zhInput.fill("");
+    const selects=page.locator(".search-filters select");
+    await selects.nth(0).selectOption("rpg");
+    await selects.nth(1).selectOption("zh-Hans");
+    await page.waitForFunction(()=>document.querySelectorAll('.search-results a[role="option"]').length>1,{timeout:10000});
+    const popBySlug=new Map(gameCatalog.games.map(g=>[g.slug,g.popularity??-1]));
+    const filteredSlugs=await page.locator('.search-results a[role="option"]').evaluateAll(
+      (els)=>els.slice(0,10).map(el=>el.getAttribute("href").split("/game/")[1].split("/")[0]),
+    );
+    for(let i=1;i<filteredSlugs.length;i++){
+      assert(popBySlug.get(filteredSlugs[i-1])>=popBySlug.get(filteredSlugs[i]),"Filtered search must preserve popularity order: "+JSON.stringify(filteredSlugs));
+    }
+    await page.locator(".search-head button").click();
+
+    // 3. ja: Japanese CJK tag queries ("ホラー" and "ビジュアルノベル").
+    await page.goto(http("/ja/"),{waitUntil:"domcontentloaded"});
+    await page.locator("astro-island:not([ssr]) .search-bar-button").click();
+    await page.locator(".result-count").waitFor({state:"visible",timeout:20000});
+    const jaInput=page.locator(".search-head input");
+    await jaInput.fill("ホラー");
+    await page.waitForFunction(()=>document.querySelectorAll('.search-results a[role="option"]').length>0,{timeout:10000});
+    const jaHorrorCount=Number((await page.locator(".result-count").innerText()).match(/\d+/)[0]);
+    assert(jaHorrorCount>=gameCatalog.games.filter(g=>g.genres.includes("horror")||g.themes.includes("horror")).length,"Expected ja tag hits for ホラー");
+    await page.screenshot({path:join(images,"search-ja-horror.png"),fullPage:false});
+    await page.locator(".search-head button").click();
+  });
   await check("Draft, short synopsis and NSFW/unknown classification follow direct-publication rules",async()=>{
     const collator = new Intl.Collator("en",{sensitivity:"base",numeric:true});
     const ordered = [...gameCatalog.games].sort((a,b)=>(b.popularity??-1)-(a.popularity??-1)||collator.compare(a.titleByLocale.en,b.titleByLocale.en)||a.slug.localeCompare(b.slug));
