@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       index_ref:
-        description: Immutable WebRPG-org/index commit SHA (optional)
+        description: Immutable WebRPG-org/index commit SHA or "latest" (defaults to index-ref.pin)
         required: false
         type: string
 
@@ -25,9 +25,21 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: npm ci
+      - name: Resolve pinned WebRPG-org/index snapshot ref
+        id: index_ref
+        shell: bash
+        env:
+          INPUT_INDEX_REF: ${{ inputs.index_ref || '' }}
+        run: |
+          if [[ -n "$INPUT_INDEX_REF" ]]; then
+            REF="$INPUT_INDEX_REF"
+          else
+            REF="$(tr -d '[:space:]' < index-ref.pin)"
+          fi
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
       - name: Run schema, TypeScript, ESLint, unit and SSG/SEO gates
         env:
-          INDEX_REF: ${{ inputs.index_ref || '' }}
+          INDEX_REF: ${{ steps.index_ref.outputs.ref }}
           ASTRO_TELEMETRY_DISABLED: '1'
         run: npm run ci
       - name: Install Chrome for repeatable Playwright smoke tests

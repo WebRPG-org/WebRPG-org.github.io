@@ -70,13 +70,13 @@ test("real snapshot: Play contains all and only safe internal instances, preserv
   const catalogUrls=getCatalogUrls(catalog,routes);
   const d=getSitemapDiagnostics(catalog,catalogUrls);
   const eligible=catalog.games.flatMap(g=>g.instances).filter(x=>x.type==="internal"&&x.available===true&&!x.needsReview);
+  assert(eligible.length>0);
   assert.deepEqual(d.urls,[...new Set(eligible.map(x=>x.playUrl))].sort());
   assert.equal(d.internalCandidates,catalog.games.flatMap(g=>g.instances).filter(x=>x.type==="internal").length);
   assert.equal(d.candidates,catalog.games.reduce((n,g)=>n+g.instances.length,0));
   assert.equal(d.candidates,d.urls.length+d.excluded.length);
   assert.equal(d.excludedByReason["external-instance"],catalog.games.flatMap(g=>g.instances).filter(x=>x.type==="external").length);
   assert(!d.urls.some(x=>catalogUrls.includes(x)));
-  assert(d.urls.includes("https://webrpg.org/rex-lam-Anti-FraudX/rpg_game.html"));
   for(const item of eligible) assert(d.urls.includes(item.playUrl),item.playUrl);
   assert(!d.urls.some(x=>new URL(x).hostname!=="webrpg.org"));
 });
@@ -175,4 +175,19 @@ test("catalog+play changes deterministically with the normalized snapshot and ne
   const still=getCatalogUrls(data,routes);
   assert.deepEqual(still,oldCatalog,"Changing Play instance must not implicitly invent editorial gates");
   assert.equal(serializeUrlSet(getPlayUrls(data)),serializeUrlSet(getPlayUrls(data)));
+});
+
+test("regression: game with popularity: null and external HTTPS cover URL stays in catalog sitemap",()=>{
+  const ext=game("external-unranked",[
+    external("https://play.example.org/rpg/",{coverUrl:"https://cdn.example.org/cover.webp"}),
+  ],{popularity:null,coverUrl:"https://cdn.example.org/cover.webp"});
+  const data={games:[ext]};
+  const catalogUrls=getCatalogUrls(data,routes);
+  for(const locale of ["en","zh-Hans","ja"]) {
+    assert(catalogUrls.includes("https://webrpg.org/"+locale+"/game/external-unranked/"));
+  }
+  const diag=getSitemapDiagnostics(data,catalogUrls);
+  assert.deepEqual(diag.urls,[]);
+  assert.equal(diag.excludedByReason["external-instance"],1);
+  assert.doesNotThrow(()=>serializeUrlSet(catalogUrls));
 });
