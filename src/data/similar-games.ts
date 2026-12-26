@@ -11,17 +11,23 @@ export const compareGames = (a: GameView, b: GameView): number =>
 const SERIES_SUFFIX_RE =
   /-(?:\d+|ii|iii|iv|v|fd|dx|hd|ex|plus|extra|final|remake|redux|definitive-edition|part-\d+|vol-\d+|episode-\d+|chapter-\d+)$/;
 
-const isVerifiedPlayable = (instance: InstanceView): boolean =>
+export const isVerifiedPlayable = (instance: InstanceView): boolean =>
   instance.available === true && !instance.needsReview;
 
 export const hasPlayableInstance = (game: GameView): boolean =>
   game.instances.some(isVerifiedPlayable);
 
+export const hasPlayableInstanceInLocale = (game: GameView, locale: string): boolean =>
+  game.instances.some(
+    (instance) => isVerifiedPlayable(instance) && instance.languages.includes(locale),
+  );
+
 const effectivePlayableLanguages = (game: GameView): Set<string> => {
-  const verifiedLanguages = game.instances
-    .filter(isVerifiedPlayable)
-    .flatMap((instance) => instance.languages);
-  return new Set(verifiedLanguages.length > 0 ? verifiedLanguages : game.languages);
+  const verifiedInstances = game.instances.filter(isVerifiedPlayable);
+  if (verifiedInstances.length > 0) {
+    return new Set(verifiedInstances.flatMap((instance) => instance.languages));
+  }
+  return new Set(game.languages);
 };
 
 const jaccard = (a: ReadonlySet<string>, b: ReadonlySet<string>): number => {
