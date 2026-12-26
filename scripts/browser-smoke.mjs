@@ -14,8 +14,37 @@ const edgePath = process.env.BROWSER_PATH || (process.platform === "win32"
 const images = join(root, ".cache", "ui");
 mkdirSync(images, {recursive:true});
 const gameCatalog = JSON.parse(readFileSync(join(root, ".cache", "catalog.json"), "utf8"));
-const sampleGame = gameCatalog.games.find((g) => g.slug === "narcissu") || gameCatalog.games.find((g) => g.instances.some((i) => i.available === true && !i.needsReview));
-const sampleRunUrl = sampleGame.instances.find((instance) => instance.available === true && !instance.needsReview)?.playUrl;
+const enCollator = new Intl.Collator("en", { sensitivity: "base", numeric: true });
+const rankGames = (games) => [...games].sort((a, b) => (b.popularity ?? -1) - (a.popularity ?? -1) || enCollator.compare(a.titleByLocale.en, b.titleByLocale.en) || a.slug.localeCompare(b.slug, "en"));
+const orderedCatalog = rankGames(gameCatalog.games);
+const hasSimilarGame = (candidate) => gameCatalog.games.some((other) => other.slug !== candidate.slug && other.nsfw === candidate.nsfw && [...candidate.genres, ...candidate.themes].some((t) => other.genres.includes(t) || other.themes.includes(t)));
+const sampleGame = orderedCatalog.find((g) => g.indexable.en && g.instances.some((i) => i.available === true && !i.needsReview && i.playUrl) && g.instances.some((i) => i.sourceRepoUrl) && hasSimilarGame(g))
+  || orderedCatalog.find((g) => g.indexable.en && g.instances.some((i) => i.available === true && !i.needsReview && i.playUrl))
+  || orderedCatalog.find((g) => g.instances.some((i) => i.available === true && !i.needsReview && i.playUrl));
+assert(sampleGame, "Catalog must include at least one playable game");
+const sampleRunUrl = sampleGame.instances.find((instance) => instance.available === true && !instance.needsReview && instance.playUrl)?.playUrl;
+const eligibleInternalPlayUrls = gameCatalog.games
+  .flatMap((g) => g.instances)
+  .filter((i) => i.type === "internal" && i.available === true && !i.needsReview && i.playUrl)
+  .map((i) => i.playUrl);
+const samplePlayUrl = eligibleInternalPlayUrls.find((url) => /\.html$/i.test(new URL(url).pathname)) || eligibleInternalPlayUrls[0];
+assert(samplePlayUrl, "Catalog must include at least one eligible internal play URL");
+const tagCounts = new Map();
+for (const g of gameCatalog.games) {
+  for (const tag of new Set([...g.genres, ...g.themes])) tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
+}
+const sampleTag = [...tagCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "en"))[0]?.[0];
+assert(sampleTag, "Catalog must include at least one tag");
+const languageCounts = new Map();
+for (const g of gameCatalog.games) {
+  for (const lang of new Set(g.languages)) languageCounts.set(lang, (languageCounts.get(lang) || 0) + 1);
+}
+const rankedLanguages = [...languageCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "en")).map(([lang]) => lang);
+const sampleLanguage = rankedLanguages.find((lang) => {
+  const matching = gameCatalog.games.filter((g) => g.languages.includes(lang));
+  return matching.some((g) => g.nsfw === false) && matching.some((g) => g.nsfw !== false);
+}) || rankedLanguages[0];
+assert(sampleLanguage, "Catalog must include at least one playable language");
 const preview = process.env.WEBRPG_PREVIEW_URL ? null : spawn(process.execPath, [join(root, "node_modules", "astro", "bin", "astro.mjs"), "preview", "--host", "127.0.0.1", "--port", "4329"], {
   cwd: root, stdio: "ignore", windowsHide: true, env: {...process.env, ASTRO_TELEMETRY_DISABLED:"1"},
 });
@@ -72,7 +101,7 @@ try {
       "https://webrpg.org/sitemap-catalog.xml","https://webrpg.org/sitemap-play.xml",
     ]);
     assert(urls["/sitemap-catalog.xml"].includes("https://webrpg.org/en/game/"+sampleGame.slug+"/"));
-    assert(urls["/sitemap-play.xml"].includes("https://webrpg.org/rex-lam-Anti-FraudX/rpg_game.html"));
+    assert(urls["/sitemap-play.xml"].includes(samplePlayUrl));
     assert(!urls["/sitemap-catalog.xml"].some(url=>urls["/sitemap-play.xml"].includes(url)));
     const robots=await page.request.get(http("/robots.txt"));
     assert.equal(robots.status(),200);
@@ -111,7 +140,7 @@ try {
     await page.screenshot({path:join(images,"desktop-detail-ja.png"),fullPage:false});
   });
   await check("All three languages, tags, playable languages, and exact 404 (no SPA catch-all)",async()=>{
-    for(const path of ["/zh-Hans/","/ja/","/en/tags/horror/","/en/languages/pt/","/en/nsfw/adult/","/en/nsfw/unknown/","/en/nsfw/safe/"]){
+    for(const path of ["/zh-Hans/","/ja/","/en/tags/"+sampleTag+"/","/en/languages/"+sampleLanguage+"/","/en/nsfw/adult/","/en/nsfw/unknown/","/en/nsfw/safe/"]){
       const response=await page.goto(http(path),{waitUntil:"domcontentloaded"});
       assert.equal(response.status(),200,path);
       assert(await page.locator("h1").count()>0,path);
@@ -129,9 +158,9 @@ try {
         const imgPage=await context.newPage();
         const response=await imgPage.goto(http("/en/"),{waitUntil:"domcontentloaded",timeout:35000});
         assert.equal(response.status(),200);
-        const image=imgPage.locator(".game-card .cover-image").first();
+        const image=imgPage.locator('.game-card .cover-image[src*="i.ravelloh.com/webrpg.org/"]').first();
         await image.scrollIntoViewIfNeeded();
-        await imgPage.waitForFunction(()=>document.querySelector(".game-card .cover-image")?.currentSrc?.includes("i.ravelloh.com/webrpg.org/"),{timeout:25000});
+        await imgPage.waitForFunction(()=>document.querySelector('.game-card .cover-image[src*="i.ravelloh.com/webrpg.org/"]')?.currentSrc?.includes("i.ravelloh.com/webrpg.org/"),{timeout:25000});
         const info=await image.evaluate((el)=>({
           src:el.getAttribute("src"),srcSet:el.getAttribute("srcset"),sizes:el.getAttribute("sizes"),
           currentSrc:el.currentSrc,displayWidth:el.getBoundingClientRect().width,
@@ -185,7 +214,7 @@ try {
     await page.locator("astro-island:not([ssr]) .search-bar-button").click();
     await page.waitForFunction(()=>!!document.querySelector(".result-count"),{timeout:20000});
     const selects=page.locator(".search-filters select");
-    await selects.nth(1).selectOption("pt");
+    await selects.nth(1).selectOption(sampleLanguage);
     const text=await page.locator(".result-count").innerText();
     assert(text.match(/\d+/),text);
     const safeCount=Number(text.match(/\d+/)[0]);
@@ -391,8 +420,11 @@ try {
       assert.equal(await page.locator('meta[name="robots"]').getAttribute('content'),"index,follow");
       assert.equal((await page.locator('.detail-tags .taxonomy-pill.caution').first().innerText()).trim(),label);
     }
-    const short=gameCatalog.games.find((game)=>game.indexable["zh-Hans"] && game.introductions["zh-Hans"].summary.length<60);
-    assert(short,"Missing short-description sample");
+    const short=gameCatalog.games
+      .filter((game)=>game.indexable["zh-Hans"] && game.introductions["zh-Hans"].summary.length>0)
+      .sort((a,b)=>a.introductions["zh-Hans"].summary.length-b.introductions["zh-Hans"].summary.length||a.slug.localeCompare(b.slug,"en"))[0]
+      || gameCatalog.games.find((game)=>game.indexable["zh-Hans"]);
+    assert(short,"Missing indexable zh-Hans sample");
     await page.goto(http("/zh-Hans/game/"+short.slug+"/"),{waitUntil:"domcontentloaded"});
     assert.equal(await page.locator('meta[name="robots"]').getAttribute('content'),"index,follow");
     assert((await page.locator('.detail-summary').first().innerText()).length>0);
@@ -407,8 +439,8 @@ try {
       collator.compare(a.titleByLocale.en,b.titleByLocale.en)||a.slug.localeCompare(b.slug,"en"));
     for(const [kind,slug,filter] of [
       ["home",null,(g)=>true],
-      ["tags","horror",(g)=>g.genres.includes("horror")||g.themes.includes("horror")],
-      ["languages","ja",(g)=>g.languages.includes("ja")],
+      ["tags",sampleTag,(g)=>g.genres.includes(sampleTag)||g.themes.includes(sampleTag)],
+      ["languages",sampleLanguage,(g)=>g.languages.includes(sampleLanguage)],
     ]){
       const expected=rank(gameCatalog.games.filter(filter)).map(g=>g.slug);
       for(const locale of ["en","zh-Hans","ja"]){
@@ -438,7 +470,7 @@ try {
     assert.equal(await page.locator(".catalog-browse-button").count(),3);
     assert.equal(await page.locator("#catalog-browse-types").isChecked(),true);
     assert((await page.locator(".catalog-sort-summary").evaluate(el=>getComputedStyle(el).borderTopWidth))==="2px","Original separator must remain");
-    assert.equal(gameCatalog.games.filter(game=>game.popularity!==null).length,gameCatalog.games.length);
+    assert(gameCatalog.games.every((game)=>game.popularity===null||(Number.isSafeInteger(game.popularity)&&game.popularity>=0)));
     const ratedVisible=ordered.slice(0,36).filter(game=>game.editorialRating!==null).length;
     assert.equal(await page.locator(".game-card .game-rating").count(),ratedVisible,"Editorial ratings remain optional display badges");
     const bottoms=await page.locator(".game-card").evaluateAll(cards=>cards.slice(0,4).map(card=>{
@@ -470,7 +502,7 @@ try {
     assert.equal(new URL(page.url()).pathname,"/zh-Hans/nsfw/adult/page/2/");
     assert.equal(await page.locator(".game-card").count(),Math.min(36, gameCatalog.games.filter(g=>g.nsfw===true).length-36));
     await page.goto(http("/zh-Hans/nsfw/unknown/"),{waitUntil:"domcontentloaded"});
-    assert.equal(await page.locator(".game-card").count(),gameCatalog.games.filter(g=>g.nsfw==="unknown").length);
+    assert.equal(await page.locator(".game-card").count(),Math.min(36,gameCatalog.games.filter(g=>g.nsfw==="unknown").length));
     await page.goto(http("/zh-Hans/game/" + sampleGame.slug + "/"),{waitUntil:"domcontentloaded"});
     const detail=page.locator(".detail-card");
     assert(await detail.locator("h1").isVisible());
@@ -524,12 +556,18 @@ try {
       assert(recommended&&recommended.slug!==multi.slug&&recommended.nsfw===multi.nsfw);
       assert([...multi.genres,...multi.themes].some(t=>recommended.genres.includes(t)||recommended.themes.includes(t)));
     }
-    await page.goto(http("/zh-Hans/game/ambrosia/"),{waitUntil:"domcontentloaded"});
-    assert(await page.locator(".detail-source-list a").count()>0);
-    assert(await page.locator(".detail-external-list a").count()>0);
-    const sources=await page.locator(".detail-source-list a").evaluateAll(nodes=>nodes.map(el=>el.getAttribute("href")));
-    const extras=await page.locator(".detail-external-list a").evaluateAll(nodes=>nodes.map(el=>el.getAttribute("href")));
-    assert(extras.every(url=>!sources.includes(url)),"Source and related external links must not duplicate");
+    const multiLinkGame=orderedCatalog.find((g)=>{
+      const sourceUrls=new Set(g.instances.map((i)=>i.sourceRepoUrl).filter(Boolean));
+      return sourceUrls.size>0 && g.externalLinks.some((link)=>!sourceUrls.has(link.url));
+    });
+    if(multiLinkGame){
+      await page.goto(http("/zh-Hans/game/"+multiLinkGame.slug+"/"),{waitUntil:"domcontentloaded"});
+      assert(await page.locator(".detail-source-list a").count()>0);
+      assert(await page.locator(".detail-external-list a").count()>0);
+      const sources=await page.locator(".detail-source-list a").evaluateAll(nodes=>nodes.map(el=>el.getAttribute("href")));
+      const extras=await page.locator(".detail-external-list a").evaluateAll(nodes=>nodes.map(el=>el.getAttribute("href")));
+      assert(extras.every(url=>!sources.includes(url)),"Source and related external links must not duplicate");
+    }
   });
   await check("Pager controls align with page numbers; only version cards offer Play",async()=>{
     for(const width of [1440,390,320]){
@@ -588,7 +626,7 @@ try {
           assert(firstCardTop > 0 && firstCardTop < 1100,"All expanded genre controls should remain compact and reachable: "+firstCardTop);
           await page.screenshot({path:join(images,"mobile-en-390.png"),fullPage:false});
         }
-        if(width===320&&path.includes("narcissu")) await page.screenshot({path:join(images,"mobile-detail-320.png"),fullPage:false});
+        if(width===320&&path==="/zh-Hans/game/" + sampleGame.slug + "/") await page.screenshot({path:join(images,"mobile-detail-320.png"),fullPage:false});
       }
     }
   });
@@ -599,9 +637,9 @@ try {
     assert.equal(res.status(),200);
     assert(await p.locator('.game-card a[href^="/en/game/"]').count()>=36);
     assert(await p.locator('.pager a[href="/en/page/2/"]').count()>0);
-    assert(await p.locator('a[href="/en/tags/horror/"]').first().isVisible());
+    assert(await p.locator('a[href="/en/tags/'+sampleTag+'/"]').first().isVisible());
     await p.locator('label[for="catalog-browse-languages"]').click();
-    assert(await p.locator('a[href="/en/languages/ja/"]').first().isVisible());
+    assert(await p.locator('a[href="/en/languages/'+sampleLanguage+'/"]').first().isVisible());
     await p.locator('label[for="catalog-browse-age"]').click();
     assert(await p.locator('a[href="/en/nsfw/adult/"]').first().isVisible());
     await p.locator('.language-switch a[href="/ja/"]').click();

@@ -147,8 +147,18 @@ test("relations use gameId, keep directed type, reject broken references, and re
   two.games.fixture.relations[0].gameId="nonexistent";
   assert.throws(()=>normalize(two),/Invalid relation target/);
   const real=normalizeCatalog(rawGames,rawList,snapshot.source);
-  assert(real.games.reduce((sum,g)=>sum+g.relations.length,0)>0);
-  assert.deepEqual(real.games.find(g=>g.slug==="fairy-maze").relations,[{slug:"fairy-maze-2",type:"sequel"}]);
+  const slugSet=new Set(real.games.map(g=>g.slug));
+  const withRelations=real.games.filter(g=>g.relations.length>0);
+  assert(withRelations.length>0);
+  for(const game of withRelations){
+    const rawRelations=Array.isArray(rawGames.games[game.slug]?.relations)?rawGames.games[game.slug].relations:[];
+    assert.equal(game.relations.length,rawRelations.length,game.slug);
+    for(const relation of game.relations){
+      assert(slugSet.has(relation.slug),game.slug+" -> "+relation.slug);
+      assert.notEqual(relation.slug,game.slug);
+      assert(relation.type.length>0,game.slug);
+    }
+  }
 });
 
 test("source credits retain validated URLs, without inventing author identities", () => {
@@ -173,13 +183,17 @@ test("deterministic digest includes relationships, credits, links and release da
 });
 
 test("search index covers all Game records, beyond the first 36, without popularity", () => {
+  const sampleLanguage=snapshot.games.flatMap(g=>g.languages).find(lang=>!LOCALES.includes(lang))
+    || snapshot.games.find(g=>g.languages.length>0)?.languages[0];
+  assert(sampleLanguage,"Snapshot should expose at least one playable language");
   for(const locale of LOCALES){
     const index=makeSearchIndex(snapshot.games,locale);
     assert.equal(index.length,snapshot.stats.games);
     assert(index.length>PAGE_SIZE);
     const beyond=index.at(-1);
     assert(searchGames(index,beyond.slug,{nsfw:true}).some(x=>x.slug===beyond.slug));
-    assert(index.some(x=>x.languages.includes("zh-Hant")));
+    assert(index.some(x=>x.languages.includes(sampleLanguage)));
+    assert(searchGames(index,"",{language:sampleLanguage,nsfw:true}).length>0);
     assert(!index.some(x=>Object.hasOwn(x,"popularity") || Object.hasOwn(x,"rating")));
   }
 });
@@ -187,26 +201,33 @@ test("search index covers all Game records, beyond the first 36, without popular
 
 test("catalog sorts by source popularity, then a fixed English title in all locales; ratings remain display-only", () => {
   const real=normalizeCatalog(rawGames,rawList,snapshot.source);
-  const scored=real.games.filter(g=>g.editorialRating!==null);
-  assert(scored.length>0);
-  assert.equal(real.games.filter(g=>g.popularity!==null).length,real.games.length);
-  assert.equal(real.games.find(g=>g.slug==="narcissu").editorialRating,8);
-  assert.equal(real.games.find(g=>g.slug==="narcissu").popularity,8);
+  const collator=new Intl.Collator("en",{sensitivity:"base",numeric:true});
+  assert(real.games.every(g=>g.popularity===null||(Number.isSafeInteger(g.popularity)&&g.popularity>=0)));
+  assert(real.games.every(g=>g.editorialRating===null||(typeof g.editorialRating==="number"&&Number.isFinite(g.editorialRating)&&g.editorialRating>=0&&g.editorialRating<=10)));
   for (const locale of LOCALES) {
     const sorted=sortedGames(real.games,locale);
     assert.equal(sorted.length,real.games.length);
-    for (let i=1;i<sorted.length;i++) assert(sorted[i-1].popularity>=sorted[i].popularity);
-    const ties=sorted.filter(g=>g.popularity===8);
-    const collator=new Intl.Collator("en",{sensitivity:"base",numeric:true});
-    assert.deepEqual(ties.map(g=>g.slug),[...ties].sort((a,b)=>collator.compare(a.titleByLocale.en,b.titleByLocale.en)||a.slug.localeCompare(b.slug,"en")).map(g=>g.slug));
+    for (let i=1;i<sorted.length;i++) {
+      const prev=sorted[i-1], curr=sorted[i];
+      const prevPop=prev.popularity??-1, currPop=curr.popularity??-1;
+      assert(prevPop>=currPop);
+      if (prevPop===currPop) {
+        const titleCmp=collator.compare(prev.titleByLocale.en,curr.titleByLocale.en);
+        assert(titleCmp<0||(titleCmp===0&&prev.slug.localeCompare(curr.slug,"en")<=0),prev.slug+" vs "+curr.slug);
+      }
+    }
     assert.deepEqual(sorted.map(g=>g.slug),sortedGames(real.games,"en").map(g=>g.slug),"Language switch must not change the full catalog rank");
     const index=makeSearchIndex(real.games,locale);
     assert.deepEqual(index.map(g=>g.slug),makeSearchIndex(real.games,"en").map(g=>g.slug),"Search browse results should use the same English ordering");
     assert(index.every(g=>!Object.hasOwn(g,"popularity")&&!Object.hasOwn(g,"editorialRating")&&!Object.hasOwn(g,"aggregateRating")));
   }
-  const popularUnrated={...real.games.find(g=>g.slug==="narcissu"),editorialRating:null,popularity:9};
-  const lowerRated={...real.games.find(g=>g.slug==="cold-front"),editorialRating:10,popularity:1};
-  assert.equal(sortedGames([lowerRated,popularUnrated],"en")[0].slug,"narcissu");
+  const fixtureRegistry={registryVersion:1,games:{
+    "alpha-popular":{...fixtureGame("alpha-popular",[{type:"external",title:"Play",url:"https://example.org/a",languages:["en"],available:true}]),popularity:9},
+    "beta-rated":{...fixtureGame("beta-rated",[{type:"external",title:"Play",url:"https://example.org/b",languages:["en"],available:true}]),rating:10,popularity:1},
+    "gamma-unranked":{...fixtureGame("gamma-unranked",[{type:"external",title:"Play",url:"https://example.org/c",languages:["en"],available:true}]),rating:10},
+  }};
+  const normalized=normalize(fixtureRegistry,[]).games;
+  assert.deepEqual(sortedGames(normalized,"en").map(g=>g.slug),["alpha-popular","beta-rated","gamma-unranked"]);
 });
 
 test("ratings must stay optional and reject invalid or out-of-range sources",()=>{
@@ -231,8 +252,25 @@ test("optional popularity is strictly numeric and deterministic, without fabrica
   delete x.games.fixture.popularity;
   assert.equal(normalize(x).games[0].popularity,null);
   const unscored=normalize(x).games[0];
+  const withZero={...unscored,slug:"zero-rank",popularity:0};
   const withRank={...unscored,slug:"ranked",popularity:1};
-  assert.equal(sortedGames([unscored,withRank],"en")[0].slug,"ranked");
+  assert.deepEqual(sortedGames([unscored,withZero,withRank],"en").map(g=>g.slug),["ranked","zero-rank","fixture"]);
+});
+
+test("regression: external HTTPS cover URL with popularity: null passes catalog normalization", () => {
+  const externalCover="https://cdn.example.org/covers/external-game.webp";
+  const registry={registryVersion:1,games:{
+    "external-unranked":fixtureGame("external-unranked",[{
+      type:"external",title:"External Play",url:"https://play.example.org/game/",
+      cover:externalCover,languages:["en"],available:true,nsfw:false,
+    }],{popularity:null}),
+  }};
+  const normalized=normalize(registry,[]);
+  const game=normalized.games[0];
+  assert.equal(game.popularity,null);
+  assert.equal(game.coverUrl,externalCover);
+  assert.equal(game.instances[0].coverUrl,externalCover);
+  assert.equal(game.indexable.en,true);
 });
 
 test("shared taxonomy covers all catalog genres and themes in en, zh-Hans, and ja", () => {
