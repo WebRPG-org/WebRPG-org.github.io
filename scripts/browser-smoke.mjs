@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
+import { taxonomyLabel } from "../src/i18n/taxonomy.ts";
+import { normalizeSearchText } from "../src/lib/search.ts";
 
 const root = process.cwd();
 const base = process.env.WEBRPG_PREVIEW_URL || "http://127.0.0.1:4329";
@@ -223,55 +225,154 @@ try {
     await page.locator(".search-head button").click();
   });
   await check("Search supports localized CJK tags, multi-word/diacritic queries, exact-title ranking, and popularity-ordered filters", async()=>{
-    // 1. English: multi-word cross-field, diacritic folding, and exact title ranking ("Survival" at rank 1).
+    const searchCollator=new Intl.Collator("en",{sensitivity:"base",numeric:true});
+    const rankByPopularity=(games)=>[...games].sort((a,b)=>(b.popularity??-1)-(a.popularity??-1)||searchCollator.compare(a.titleByLocale.en,b.titleByLocale.en)||a.slug.localeCompare(b.slug,"en"));
+    const orderedGames=rankByPopularity(gameCatalog.games);
+    const hasTag=(g,tag)=>g.genres.includes(tag)||g.themes.includes(tag);
+    const allLiveTags=[...new Set(gameCatalog.games.flatMap(g=>[...g.genres,...g.themes]))].sort();
+
+    // Dynamically pick qualifying live examples from the current catalog.
+    const pairCounts=new Map();
+    for(const game of gameCatalog.games){
+      const tags=[...new Set([...game.genres,...game.themes])].sort();
+      for(let i=0;i<tags.length;i++){
+        for(let j=i+1;j<tags.length;j++){
+          if(normalizeSearchText(taxonomyLabel(tags[i],"en"))===normalizeSearchText(taxonomyLabel(tags[j],"en"))) continue;
+          const key=`${tags[i]}\0${tags[j]}`;
+          pairCounts.set(key,(pairCounts.get(key)||0)+1);
+        }
+      }
+    }
+    const bestPair=[...pairCounts.entries()].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0],"en"))[0];
+
+    const diacriticGames=orderedGames.filter(g=>/[\u0300-\u036f]/.test(g.originalTitle.normalize("NFD"))&&normalizeSearchText(g.originalTitle).length>0);
+    const diacriticGame=diacriticGames.find(g=>/^[\x20-\x7e]+$/.test(g.originalTitle.normalize("NFD").replace(/[\u0300-\u036f]/g,"")))||diacriticGames[0];
+
+    const exactKeysOf=(g)=>new Set([g.slug,g.titleByLocale.en,g.originalTitle,...(g.aliases||[])].map(normalizeSearchText).filter(Boolean));
+    const exactCandidates=orderedGames.map((game,idx)=>{
+      const normTitle=normalizeSearchText(game.titleByLocale.en);
+      if(!normTitle) return null;
+      if(orderedGames.slice(0,idx).some(higher=>exactKeysOf(higher).has(normTitle))) return null;
+      const otherMatches=orderedGames.filter(other=>other.slug!==game.slug&&(
+        normalizeSearchText(other.titleByLocale.en).includes(normTitle)
+        ||[...other.genres,...other.themes].some(t=>normalizeSearchText(taxonomyLabel(t,"en"))===normTitle)
+      ));
+      const beatsHigherPop=otherMatches.some(other=>(other.popularity??-1)>(game.popularity??-1));
+      return {game,otherCount:otherMatches.length,beatsHigherPop};
+    }).filter(Boolean);
+    const exactCandidate=exactCandidates.find(c=>c.beatsHigherPop)||exactCandidates.find(c=>c.otherCount>0)||exactCandidates[0];
+    assert(exactCandidate,"Catalog must include at least one game for exact-title search verification");
+
+    // 1. English: multi-word cross-field, diacritic folding, and exact title ranking at rank 1.
     await page.goto(http("/en/"),{waitUntil:"domcontentloaded"});
     await page.locator("astro-island:not([ssr]) .search-bar-button").click();
     await page.locator(".result-count").waitFor({state:"visible",timeout:20000});
     const input=page.locator(".search-head input");
-    await input.fill("horror rpg");
-    await page.waitForFunction(()=>document.querySelectorAll('.search-results a[role="option"]').length>0,{timeout:10000});
-    assert(await page.locator('.search-results a[role="option"]').count()>=10,"Expected multi-word cross-field hits for horror rpg");
-    await input.fill("1889: O Ultimo Imperio");
-    await page.locator('.search-results a[href="/en/game/1889-o-ultimo-imperio/"]').waitFor({state:"visible",timeout:10000});
-    await input.fill("Survival");
-    await page.waitForFunction(()=>document.querySelector('.search-results a[role="option"]')?.getAttribute("href")==="/en/game/survival/",{timeout:10000});
-    await page.screenshot({path:join(images,"search-en-survival.png"),fullPage:false});
+    if(bestPair){
+      const [tagA,tagB]=bestPair[0].split("\0");
+      const expectedBothCount=bestPair[1];
+      const pairQuery=`${taxonomyLabel(tagA,"en")} ${taxonomyLabel(tagB,"en")}`;
+      await input.fill(pairQuery);
+      await page.waitForFunction(()=>document.querySelectorAll('.search-results a[role="option"]').length>0,{timeout:10000});
+      const pairResultCount=Number((await page.locator(".result-count").innerText()).match(/\d+/)[0]);
+      assert(pairResultCount>=expectedBothCount,`Expected at least ${expectedBothCount} hits for "${pairQuery}", got ${pairResultCount}`);
+    }
+    if(diacriticGame){
+      const asciiQuery=diacriticGame.originalTitle.normalize("NFD").replace(/[\u0300-\u036f]/g,"");
+      await input.fill(asciiQuery);
+      await page.locator('.search-results a[href="/en/game/'+diacriticGame.slug+'/"]').waitFor({state:"visible",timeout:10000});
+    }
+    await input.fill(exactCandidate.game.titleByLocale.en);
+    await page.waitForFunction(
+      (expectedHref)=>document.querySelector('.search-results a[role="option"]')?.getAttribute("href")===expectedHref,
+      "/en/game/"+exactCandidate.game.slug+"/",
+      {timeout:10000},
+    );
+    if(exactCandidate.otherCount>0){
+      const exactResultCount=Number((await page.locator(".result-count").innerText()).match(/\d+/)[0]);
+      assert(exactResultCount>=2,`Expected exact-title query "${exactCandidate.game.titleByLocale.en}" to also match partial/tag results`);
+    }
+    await page.screenshot({path:join(images,"search-en-exact.png"),fullPage:false});
     await page.locator(".search-head button").click();
 
-    // 2. zh-Hans: CJK tag queries and popularity-ordered filtered browse (tag=rpg, language=zh-Hans).
+    // 2. zh-Hans: dynamic CJK tag query and exact popularity-ordered filtered browse.
+    const zhTags=allLiveTags
+      .filter(tag=>/[\u4e00-\u9fff]/.test(taxonomyLabel(tag,"zh-Hans")))
+      .map(tag=>({tag,label:taxonomyLabel(tag,"zh-Hans"),count:gameCatalog.games.filter(g=>hasTag(g,tag)).length,hyphenated:tag.includes("-")}))
+      .sort((a,b)=>Number(b.hyphenated)-Number(a.hyphenated)||b.count-a.count||a.tag.localeCompare(b.tag,"en"));
+    const zhTag=zhTags[0];
+    assert(zhTag,"Catalog must include at least one tag with a zh-Hans CJK label");
     await page.goto(http("/zh-Hans/"),{waitUntil:"domcontentloaded"});
     await page.locator("astro-island:not([ssr]) .search-bar-button").click();
     await page.locator(".result-count").waitFor({state:"visible",timeout:20000});
     const zhInput=page.locator(".search-head input");
-    await zhInput.fill("视觉小说");
+    await zhInput.fill(zhTag.label);
     await page.waitForFunction(()=>document.querySelectorAll('.search-results a[role="option"]').length>0,{timeout:10000});
-    const vnCount=Number((await page.locator(".result-count").innerText()).match(/\d+/)[0]);
-    assert(vnCount>=gameCatalog.games.filter(g=>g.genres.includes("visual-novel")||g.themes.includes("visual-novel")).length,"Expected zh-Hans tag hits for 视觉小说");
-    await page.screenshot({path:join(images,"search-zh-visual-novel.png"),fullPage:false});
+    const zhTagCount=Number((await page.locator(".result-count").innerText()).match(/\d+/)[0]);
+    assert(zhTagCount>=zhTag.count,`Expected at least ${zhTag.count} zh-Hans hits for ${zhTag.label}, got ${zhTagCount}`);
+    await page.screenshot({path:join(images,"search-zh-tag.png"),fullPage:false});
+
+    const filterPairs=new Map();
+    for(const game of gameCatalog.games){
+      const tags=new Set([...game.genres,...game.themes]);
+      for(const tag of tags){
+        for(const lang of new Set(game.languages)){
+          const key=`${tag}\0${lang}`;
+          const bucket=filterPairs.get(key)||{count:0,pops:new Set()};
+          bucket.count+=1;
+          bucket.pops.add(game.popularity??-1);
+          filterPairs.set(key,bucket);
+        }
+      }
+    }
+    const bestFilter=[...filterPairs.entries()]
+      .filter(([,stats])=>stats.count>=2)
+      .sort((a,b)=>b[1].pops.size-a[1].pops.size||b[1].count-a[1].count||a[0].localeCompare(b[0],"en"))[0];
     await zhInput.fill("");
     const selects=page.locator(".search-filters select");
-    await selects.nth(0).selectOption("rpg");
-    await selects.nth(1).selectOption("zh-Hans");
-    await page.waitForFunction(()=>document.querySelectorAll('.search-results a[role="option"]').length>1,{timeout:10000});
-    const popBySlug=new Map(gameCatalog.games.map(g=>[g.slug,g.popularity??-1]));
+    let expectedFiltered=orderedGames;
+    if(bestFilter){
+      const [filterTag,filterLang]=bestFilter[0].split("\0");
+      await selects.nth(0).selectOption(filterTag);
+      await selects.nth(1).selectOption(filterLang);
+      expectedFiltered=orderedGames.filter(g=>hasTag(g,filterTag)&&g.languages.includes(filterLang));
+    }
+    await page.waitForFunction(
+      (expectedCount)=>Number(document.querySelector(".result-count")?.textContent?.match(/\d+/)?.[0])===expectedCount,
+      expectedFiltered.length,
+      {timeout:10000},
+    );
     const filteredSlugs=await page.locator('.search-results a[role="option"]').evaluateAll(
       (els)=>els.slice(0,10).map(el=>el.getAttribute("href").split("/game/")[1].split("/")[0]),
     );
-    for(let i=1;i<filteredSlugs.length;i++){
-      assert(popBySlug.get(filteredSlugs[i-1])>=popBySlug.get(filteredSlugs[i]),"Filtered search must preserve popularity order: "+JSON.stringify(filteredSlugs));
-    }
+    assert.deepEqual(
+      filteredSlugs,
+      expectedFiltered.slice(0,filteredSlugs.length).map(g=>g.slug),
+      "Filtered search must preserve exact popularity-then-title order",
+    );
     await page.locator(".search-head button").click();
 
-    // 3. ja: Japanese CJK tag queries ("ホラー" and "ビジュアルノベル").
+    // 3. ja: dynamic Japanese CJK/Kana tag query (preferring dakuten/handakuten kana labels).
+    const jaTags=allLiveTags
+      .filter(tag=>/[\u3040-\u30ff\u4e00-\u9fff]/.test(taxonomyLabel(tag,"ja")))
+      .map(tag=>({
+        tag,
+        label:taxonomyLabel(tag,"ja"),
+        count:gameCatalog.games.filter(g=>hasTag(g,tag)).length,
+        hasDakuten:/[\u3099\u309a]/.test(taxonomyLabel(tag,"ja").normalize("NFD")),
+      }))
+      .sort((a,b)=>Number(b.hasDakuten)-Number(a.hasDakuten)||b.count-a.count||a.tag.localeCompare(b.tag,"en"));
+    const jaTag=jaTags[0];
+    assert(jaTag,"Catalog must include at least one tag with a Japanese label");
     await page.goto(http("/ja/"),{waitUntil:"domcontentloaded"});
     await page.locator("astro-island:not([ssr]) .search-bar-button").click();
     await page.locator(".result-count").waitFor({state:"visible",timeout:20000});
     const jaInput=page.locator(".search-head input");
-    await jaInput.fill("ホラー");
+    await jaInput.fill(jaTag.label);
     await page.waitForFunction(()=>document.querySelectorAll('.search-results a[role="option"]').length>0,{timeout:10000});
-    const jaHorrorCount=Number((await page.locator(".result-count").innerText()).match(/\d+/)[0]);
-    assert(jaHorrorCount>=gameCatalog.games.filter(g=>g.genres.includes("horror")||g.themes.includes("horror")).length,"Expected ja tag hits for ホラー");
-    await page.screenshot({path:join(images,"search-ja-horror.png"),fullPage:false});
+    const jaTagCount=Number((await page.locator(".result-count").innerText()).match(/\d+/)[0]);
+    assert(jaTagCount>=jaTag.count,`Expected at least ${jaTag.count} ja hits for ${jaTag.label}, got ${jaTagCount}`);
+    await page.screenshot({path:join(images,"search-ja-tag.png"),fullPage:false});
     await page.locator(".search-head button").click();
   });
   await check("Draft, short synopsis and NSFW/unknown classification follow direct-publication rules",async()=>{
