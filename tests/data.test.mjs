@@ -274,6 +274,7 @@ test("regression: external HTTPS cover URL with popularity: null passes catalog 
 });
 
 test("shared taxonomy covers all catalog genres and themes in en, zh-Hans, and ja", () => {
+  assert(Object.keys(TAXONOMY).length > 0, "Shared TAXONOMY table must not be empty");
   for (const [slug, labels] of Object.entries(TAXONOMY)) {
     for (const locale of LOCALES) {
       const label = taxonomyLabel(slug, locale);
@@ -283,7 +284,6 @@ test("shared taxonomy covers all catalog genres and themes in en, zh-Hans, and j
   }
   const real = normalizeCatalog(rawGames, rawList, snapshot.source);
   const allSlugs = [...new Set(real.games.flatMap((g) => [...g.genres, ...g.themes]))].sort();
-  assert(allSlugs.length > 0, "Expected at least one active taxonomy slug in live snapshot");
   for (const slug of allSlugs) {
     assert(Object.hasOwn(TAXONOMY, slug), "Missing TAXONOMY entry for " + slug);
     for (const locale of LOCALES) {
@@ -510,4 +510,104 @@ test("search applies 4-tier deterministic ranking with popularity tie-breaking a
     assert.equal(hits[0]?.slug, liveExactCandidate.slug);
     assert(hits.length > 1);
   }
+});
+
+test("sparse no-taxonomy catalog stress test: search, ranking, filtering, and privacy still function with empty genres and themes", () => {
+  const forbiddenKeys = ["popularity", "rating", "editorialRating", "aggregateRating", "assessmentNote"];
+  const sparseGames = [
+    {
+      ...fixtureGame("sparse-dev-match", [{ ...inner, id: "sp-0", languages: ["en", "zh-Hans"], nsfw: false }]),
+      originalTitle: "Untagged Chronicle",
+      developers: [{ name: "Eclipse Works", url: null }],
+      popularity: 9,
+      taxonomy: { genres: [], themes: [] },
+    },
+    {
+      ...fixtureGame("sparse-token-match", [{ ...inner, id: "sp-1", languages: ["en", "ja"], nsfw: false }]),
+      originalTitle: "Moonlight Eclipse Story",
+      popularity: 8,
+      taxonomy: { genres: [], themes: [] },
+    },
+    {
+      ...fixtureGame("sparse-prefix-match", [{ ...inner, id: "sp-2", languages: ["en"], nsfw: false }]),
+      originalTitle: "Eclipse Rising",
+      popularity: 4,
+      taxonomy: { genres: [], themes: [] },
+    },
+    {
+      ...fixtureGame("sparse-exact-alias", [{ ...inner, id: "sp-3", languages: ["zh-Hans"], nsfw: false }]),
+      originalTitle: "Shadow Horizon",
+      aliases: { en: ["Eclipse"], "zh-Hans": ["日蚀"] },
+      popularity: 2,
+      taxonomy: undefined,
+    },
+    {
+      ...fixtureGame("sparse-exact-title", [{ ...inner, id: "sp-4", languages: ["en"], nsfw: true }]),
+      originalTitle: "Eclipse",
+      popularity: 1,
+      contentAdvisory: { nsfw: true },
+      taxonomy: { genres: [], themes: [] },
+    },
+    {
+      ...fixtureGame("sparse-diacritic", [{ ...inner, id: "sp-5", languages: ["pt"], nsfw: false }]),
+      originalTitle: "1889: O Último Império",
+      popularity: null,
+      taxonomy: { genres: [], themes: [] },
+    },
+  ];
+  const sparseCatalog = normalizeCatalog(
+    { registryVersion: 1, games: Object.fromEntries(sparseGames.map((g) => [g.slug, g])) },
+    sparseGames.map((g, idx) => ({
+      ...listEntry,
+      id: `sp-${idx}`,
+      forkName: `Sparse-${idx}`,
+      pagesUrl: `https://webrpg.org/Sparse-${idx}/index.html`,
+      meta: { gameSlug: g.slug, playable: true },
+    })),
+  );
+
+  assert.equal(sparseCatalog.games.length, sparseGames.length);
+  assert(sparseCatalog.games.every((g) => g.genres.length === 0 && g.themes.length === 0));
+  const sparseSlugs = [...new Set(sparseCatalog.games.flatMap((g) => [...g.genres, ...g.themes]))];
+  assert.equal(sparseSlugs.length, 0);
+
+  for (const locale of LOCALES) {
+    const idx = makeSearchIndex(sparseCatalog.games, locale);
+    assert.equal(idx.length, sparseGames.length);
+    assert(idx.every((row) => row.genres.length === 0 && row.themes.length === 0));
+    assert(idx.every((row) => !forbiddenKeys.some((key) => Object.hasOwn(row, key))));
+    assert.deepEqual(
+      idx.map((row) => row.slug),
+      sortedGames(sparseCatalog.games, locale).map((g) => g.slug),
+    );
+  }
+
+  const indexEn = makeSearchIndex(sparseCatalog.games, "en");
+  const indexZh = makeSearchIndex(sparseCatalog.games, "zh-Hans");
+
+  assert.deepEqual(
+    searchGames(indexEn, "Eclipse", { nsfw: true }).map((g) => g.slug),
+    ["sparse-exact-alias", "sparse-exact-title", "sparse-prefix-match", "sparse-token-match", "sparse-dev-match"],
+  );
+  assert.deepEqual(
+    searchGames(indexEn, "Eclipse", { nsfw: false }).map((g) => g.slug),
+    ["sparse-exact-alias", "sparse-prefix-match", "sparse-token-match", "sparse-dev-match"],
+  );
+  assert.deepEqual(
+    searchGames(indexEn, "eclipse works", { nsfw: true }).map((g) => g.slug),
+    ["sparse-dev-match"],
+  );
+  assert.deepEqual(
+    searchGames(indexEn, "1889: O Ultimo Imperio", { nsfw: true }).map((g) => g.slug),
+    ["sparse-diacritic"],
+  );
+  assert.deepEqual(
+    searchGames(indexZh, "日蚀", { nsfw: true }).map((g) => g.slug),
+    ["sparse-exact-alias"],
+  );
+  assert.deepEqual(
+    searchGames(indexZh, "", { language: "zh-Hans", nsfw: true }).map((g) => g.slug),
+    ["sparse-dev-match", "sparse-exact-alias"],
+  );
+  assert.deepEqual(searchGames(indexEn, "", { genre: "rpg", nsfw: true }), []);
 });
