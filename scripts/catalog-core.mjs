@@ -1,5 +1,7 @@
 // Source schema is intentionally permissive about upstream audit-only extra fields.
 // Every public View object is explicitly projected: no upstream popularity or editorial notes escape.
+import { taxonomySearchTerms } from "../src/i18n/taxonomy.ts";
+import { normalizeSearchText, searchCatalog } from "../src/lib/search.ts";
 export const LOCALES = ["en", "zh-Hans", "ja"];
 export const PAGE_SIZE = 36;
 export const RESERVED = ["en", "zh-hans", "ja", "page", "game", "tags", "languages", "assets", "data", "search", "_astro", "fonts", "nsfw"];
@@ -196,24 +198,35 @@ export function filterGames(games, kind, value) {
   return games.filter((g) => kind === "tags" ? g.genres.includes(value) || g.themes.includes(value) : g.languages.includes(value));
 }
 export function normalizeTerm(value) {
-  return String(value || "").normalize("NFKC").toLocaleLowerCase().trim();
+  return normalizeSearchText(value);
 }
 export function makeSearchIndex(games, locale) {
-  // Search relevance is unaffected by popularity; browse-order ties use English across locales.
-  const collator = new Intl.Collator("en", { sensitivity: "base", numeric: true });
-  const byTitle = [...games].sort((a,b) => collator.compare(a.titleByLocale.en, b.titleByLocale.en) || a.slug.localeCompare(b.slug, "en"));
-  return byTitle.map((g) => ({
-    slug: g.slug, title: g.titleByLocale[locale], originalTitle: g.originalTitle,
-    aliases: [...new Set([...Object.values(g.titleByLocale), ...g.aliases])],
-    summary: g.introductions[locale].summary.slice(0, 280),
-    genres: g.genres, themes: g.themes, languages: g.languages, nsfw: g.nsfw,
-    coverUrl: g.coverUrl, href: "/" + locale + "/game/" + g.slug + "/",
-    searchText: normalizeTerm([g.slug, g.originalTitle, ...Object.values(g.titleByLocale), ...g.aliases, ...g.developers.map((c) => c.name), ...g.publishers.map((c) => c.name), ...g.genres, ...g.themes].join(" ")),
-  }));
+  // Position encodes editorial popularity descending with English-title tie-breaking across locales,
+  // without exposing raw popularity or rating fields in public search JSON.
+  const ordered = sortedGames(games, locale);
+  return ordered.map((g) => {
+    const tagTerms = [...new Set([...g.genres, ...g.themes])].flatMap((tag) => taxonomySearchTerms(tag));
+    const searchParts = [
+      ...new Set([
+        g.slug,
+        g.originalTitle,
+        ...Object.values(g.titleByLocale),
+        ...g.aliases,
+        ...g.developers.map((c) => c.name),
+        ...g.publishers.map((c) => c.name),
+        ...tagTerms,
+      ]),
+    ];
+    return {
+      slug: g.slug, title: g.titleByLocale[locale], originalTitle: g.originalTitle,
+      aliases: [...new Set([...Object.values(g.titleByLocale), ...g.aliases])],
+      summary: g.introductions[locale].summary.slice(0, 280),
+      genres: g.genres, themes: g.themes, languages: g.languages, nsfw: g.nsfw,
+      coverUrl: g.coverUrl, href: "/" + locale + "/game/" + g.slug + "/",
+      searchText: normalizeSearchText(searchParts.join(" ")),
+    };
+  });
 }
-export function searchGames(index, query, { language = "", genre = "", nsfw = false } = {}) {
-  const normalized = normalizeTerm(query);
-  return index.filter((g) => (!normalized || g.searchText.includes(normalized)) &&
-    (!language || g.languages.includes(language)) && (!genre || g.genres.includes(genre) || g.themes.includes(genre)) &&
-    (nsfw || g.nsfw === false));
+export function searchGames(index, query, options = {}) {
+  return searchCatalog(index, query, options);
 }

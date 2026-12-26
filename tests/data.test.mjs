@@ -6,6 +6,8 @@ import {
   normalizeCatalog, canIndexGameLocale, registerAdapter, adaptGameV1,
   makeSearchIndex, searchGames, sortedGames, LOCALES, PAGE_SIZE,
 } from "../scripts/catalog-core.mjs";
+import { TAXONOMY, taxonomyLabel } from "../src/i18n/taxonomy.ts";
+import { normalizeSearchText, tokenizeSearchQuery } from "../src/lib/search.ts";
 const snapshot = JSON.parse(readFileSync(new URL("../.cache/catalog.json", import.meta.url), "utf8"));
 const rawGames = JSON.parse(readFileSync(new URL("../.cache/snapshots/" + snapshot.source.commit + "/games.json", import.meta.url), "utf8"));
 const rawList = JSON.parse(readFileSync(new URL("../.cache/snapshots/" + snapshot.source.commit + "/list.json", import.meta.url), "utf8"));
@@ -269,4 +271,343 @@ test("regression: external HTTPS cover URL with popularity: null passes catalog 
   assert.equal(game.coverUrl,externalCover);
   assert.equal(game.instances[0].coverUrl,externalCover);
   assert.equal(game.indexable.en,true);
+});
+
+test("shared taxonomy covers all catalog genres and themes in en, zh-Hans, and ja", () => {
+  assert(Object.keys(TAXONOMY).length > 0, "Shared TAXONOMY table must not be empty");
+  for (const [slug, labels] of Object.entries(TAXONOMY)) {
+    for (const locale of LOCALES) {
+      const label = taxonomyLabel(slug, locale);
+      assert(typeof label === "string" && label.trim().length > 0, `Empty label for ${slug} (${locale})`);
+      assert.equal(label, labels[locale], `Label mismatch for ${slug} (${locale})`);
+    }
+  }
+  const real = normalizeCatalog(rawGames, rawList, snapshot.source);
+  const allSlugs = [...new Set(real.games.flatMap((g) => [...g.genres, ...g.themes]))].sort();
+  for (const slug of allSlugs) {
+    assert(Object.hasOwn(TAXONOMY, slug), "Missing TAXONOMY entry for " + slug);
+    for (const locale of LOCALES) {
+      const label = taxonomyLabel(slug, locale);
+      assert(typeof label === "string" && label.trim().length > 0, `Empty label for ${slug} (${locale})`);
+      assert.equal(label, TAXONOMY[slug][locale], `Label mismatch for ${slug} (${locale})`);
+    }
+  }
+});
+
+test("search supports CJK tags, multi-word queries, hyphen/punctuation normalization, and Latin diacritic folding", () => {
+  assert.deepEqual(tokenizeSearchQuery("恐怖　RPG"), ["恐怖", "rpg"]);
+  assert.deepEqual(tokenizeSearchQuery("ＲＰＧ　sci-fi: slice-of-life"), ["rpg", "sci", "fi", "slice", "of", "life"]);
+  assert.equal(normalizeSearchText("1889: O Último Império"), "1889 o ultimo imperio");
+  assert.equal(normalizeSearchText("Das Land mit den Löchern"), "das land mit den lochern");
+  assert.equal(normalizeSearchText("ビジュアルノベル"), "ビジュアルノベル");
+  assert.notEqual(normalizeSearchText("ビジュアルノベル"), normalizeSearchText("ヒシュアルノヘル"));
+
+  // Stable synthetic fixture for strict normalization, CJK tag expansion, multi-word AND, and diacritic folding.
+  const syntheticGames = [
+    {
+      ...fixtureGame("vn-horror", [{ ...inner, id: "s-0", languages: ["ja", "zh-Hans"] }]),
+      originalTitle: "Midnight Station",
+      popularity: 7,
+      taxonomy: { genres: ["visual-novel"], themes: ["horror"] },
+    },
+    {
+      ...fixtureGame("rpg-horror", [{ ...inner, id: "s-1", languages: ["en", "zh-Hans"] }]),
+      originalTitle: "Dark Dungeon",
+      popularity: 8,
+      developers: [{ name: "Studio Nocturne", url: null }],
+      taxonomy: { genres: ["rpg"], themes: ["horror"] },
+    },
+    {
+      ...fixtureGame("fantasy-adv", [{ ...inner, id: "s-2", languages: ["en"] }]),
+      originalTitle: "Skyward Quest",
+      popularity: 6,
+      taxonomy: { genres: ["adventure"], themes: ["fantasy", "slice-of-life"] },
+    },
+    {
+      ...fixtureGame("scifi-rpg", [{ ...inner, id: "s-3", languages: ["en", "ja"] }]),
+      originalTitle: "Orbital Drift",
+      popularity: 5,
+      taxonomy: { genres: ["rpg"], themes: ["sci-fi"] },
+    },
+    {
+      ...fixtureGame("fixture-ultimo-imperio", [{ ...inner, id: "s-4", languages: ["pt"] }]),
+      originalTitle: "1889: O Último Império",
+      popularity: 4,
+      taxonomy: { genres: ["rpg"], themes: ["drama"] },
+    },
+    {
+      ...fixtureGame("fixture-loechern", [{ ...inner, id: "s-5", languages: ["de"] }]),
+      originalTitle: "Das Land mit den Löchern",
+      popularity: 3,
+      taxonomy: { genres: ["adventure"], themes: ["mystery"] },
+    },
+  ];
+  const syntheticCatalog = normalizeCatalog(
+    { registryVersion: 1, games: Object.fromEntries(syntheticGames.map((g) => [g.slug, g])) },
+    syntheticGames.map((g, idx) => ({
+      ...listEntry,
+      id: `s-${idx}`,
+      forkName: `Synth-${idx}`,
+      pagesUrl: `https://webrpg.org/Synth-${idx}/index.html`,
+      meta: { gameSlug: g.slug, playable: true },
+    })),
+  );
+  const synEn = makeSearchIndex(syntheticCatalog.games, "en");
+  const synZh = makeSearchIndex(syntheticCatalog.games, "zh-Hans");
+  const synJa = makeSearchIndex(syntheticCatalog.games, "ja");
+
+  assert.deepEqual(searchGames(synEn, "visual novel", { nsfw: true }).map((g) => g.slug), ["vn-horror"]);
+  assert.deepEqual(searchGames(synEn, "slice of life", { nsfw: true }).map((g) => g.slug), ["fantasy-adv"]);
+  assert.deepEqual(searchGames(synEn, "sci fi", { nsfw: true }).map((g) => g.slug), ["scifi-rpg"]);
+  assert.deepEqual(searchGames(synEn, "horror rpg", { nsfw: true }).map((g) => g.slug), ["rpg-horror"]);
+  assert.deepEqual(searchGames(synEn, "fantasy adventure", { nsfw: true }).map((g) => g.slug), ["fantasy-adv"]);
+  assert.deepEqual(searchGames(synEn, "nocturne horror", { nsfw: true }).map((g) => g.slug), ["rpg-horror"]);
+  assert.deepEqual(searchGames(synZh, "恐怖　RPG", { nsfw: true }).map((g) => g.slug), ["rpg-horror"]);
+
+  assert.deepEqual(searchGames(synZh, "恐怖", { nsfw: true }).map((g) => g.slug), ["rpg-horror", "vn-horror"]);
+  assert.deepEqual(searchGames(synZh, "角色扮演", { nsfw: true }).map((g) => g.slug), ["rpg-horror", "scifi-rpg", "fixture-ultimo-imperio"]);
+  assert.deepEqual(searchGames(synZh, "视觉小说", { nsfw: true }).map((g) => g.slug), ["vn-horror"]);
+  assert.deepEqual(searchGames(synJa, "ホラー", { nsfw: true }).map((g) => g.slug), ["rpg-horror", "vn-horror"]);
+  assert.deepEqual(searchGames(synJa, "ビジュアルノベル", { nsfw: true }).map((g) => g.slug), ["vn-horror"]);
+  assert.deepEqual(searchGames(synJa, "ヒシュアルノヘル", { nsfw: true }), []);
+
+  assert.equal(searchGames(synEn, "1889: O Ultimo Imperio", { nsfw: true })[0]?.slug, "fixture-ultimo-imperio");
+  assert.equal(searchGames(synEn, "Das Land mit den Lochern", { nsfw: true })[0]?.slug, "fixture-loechern");
+
+  // Dynamic live-catalog invariants (no hardcoded slugs, titles, or tag combinations).
+  const real = normalizeCatalog(rawGames, rawList, snapshot.source);
+  const liveTags = [...new Set(real.games.flatMap((g) => [...g.genres, ...g.themes]))].sort();
+  for (const locale of LOCALES) {
+    const index = makeSearchIndex(real.games, locale);
+    for (const tag of liveTags) {
+      const expected = real.games.filter((g) => g.genres.includes(tag) || g.themes.includes(tag));
+      const hitSlugs = new Set(searchGames(index, taxonomyLabel(tag, locale), { nsfw: true }).map((item) => item.slug));
+      for (const game of expected) {
+        assert(hitSlugs.has(game.slug), `Localized tag query "${taxonomyLabel(tag, locale)}" (${locale}) missed ${game.slug}`);
+      }
+    }
+  }
+
+  const indexEn = makeSearchIndex(real.games, "en");
+  const diacriticWorks = real.games.filter((g) => /[\u0300-\u036f]/.test(g.originalTitle.normalize("NFD")));
+  for (const game of diacriticWorks) {
+    const asciiQuery = game.originalTitle.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    const hits = searchGames(indexEn, asciiQuery, { nsfw: true });
+    assert(hits.some((item) => item.slug === game.slug), `ASCII query failed for ${game.slug}: ${asciiQuery}`);
+  }
+
+  // Dynamically pick the most common distinct tag pair in the live catalog and verify multi-word AND matching.
+  const pairCounts = new Map();
+  for (const game of real.games) {
+    const tags = [...new Set([...game.genres, ...game.themes])].sort();
+    for (let i = 0; i < tags.length; i++) {
+      for (let j = i + 1; j < tags.length; j++) {
+        const key = `${tags[i]}\0${tags[j]}`;
+        pairCounts.set(key, (pairCounts.get(key) || 0) + 1);
+      }
+    }
+  }
+  const topPair = [...pairCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "en"))[0];
+  if (topPair) {
+    const [tagA, tagB] = topPair[0].split("\0");
+    const expectedBoth = real.games.filter(
+      (g) => (g.genres.includes(tagA) || g.themes.includes(tagA)) && (g.genres.includes(tagB) || g.themes.includes(tagB)),
+    );
+    const pairQuery = `${taxonomyLabel(tagA, "en")} ${taxonomyLabel(tagB, "en")}`;
+    const pairHitSlugs = new Set(searchGames(indexEn, pairQuery, { nsfw: true }).map((item) => item.slug));
+    for (const game of expectedBoth) {
+      assert(pairHitSlugs.has(game.slug), `Multi-word tag query "${pairQuery}" missed ${game.slug}`);
+    }
+  }
+});
+
+test("search applies 4-tier deterministic ranking with popularity tie-breaking and preserves index privacy", () => {
+  const forbiddenKeys = ["popularity", "rating", "editorialRating", "aggregateRating", "assessmentNote"];
+
+  // Deterministic 4-tier ranking on synthetic fixture with inverted popularity, title tie-breaking, null popularity, and NSFW filtering.
+  const synthetic = [
+    { ...fixtureGame("tag-only-hi", [{ ...inner, id: "id-0", languages: ["en", "zh-Hans"], nsfw: false }]), originalTitle: "Unrelated Alpha", popularity: 10, taxonomy: { genres: ["rpg"], themes: ["survival"] } },
+    { ...fixtureGame("tag-only-tie-b", [{ ...inner, id: "id-1", languages: ["en", "zh-Hans"], nsfw: false }]), originalTitle: "Unrelated Zebra", popularity: 5, taxonomy: { genres: ["rpg"], themes: ["survival"] } },
+    { ...fixtureGame("tag-only-tie-a", [{ ...inner, id: "id-2", languages: ["en", "zh-Hans"], nsfw: false }]), originalTitle: "Unrelated Beta", popularity: 5, taxonomy: { genres: ["rpg"], themes: ["survival"] } },
+    { ...fixtureGame("tag-only-zero", [{ ...inner, id: "id-3", languages: ["en", "zh-Hans"], nsfw: false }]), originalTitle: "Unrelated Zero", popularity: 0, taxonomy: { genres: ["rpg"], themes: ["survival"] } },
+    { ...fixtureGame("tag-only-unranked", [{ ...inner, id: "id-4", languages: ["en", "zh-Hans"], nsfw: false }]), originalTitle: "Unrelated Null", popularity: null, taxonomy: { genres: ["rpg"], themes: ["survival"] } },
+    { ...fixtureGame("token-match", [{ ...inner, id: "id-5", languages: ["en"], nsfw: false }]), originalTitle: "Campus Survival Story", popularity: 9, taxonomy: { genres: ["rpg"], themes: ["fantasy"] } },
+    { ...fixtureGame("prefix-match", [{ ...inner, id: "id-6", languages: ["en"], nsfw: false }]), originalTitle: "Survival Chronicles", popularity: 4, taxonomy: { genres: ["rpg"], themes: ["fantasy"] } },
+    { ...fixtureGame("exact-alias", [{ ...inner, id: "id-7", languages: ["en"], nsfw: false }]), originalTitle: "Wilderness Test", aliases: { en: ["Survival"] }, popularity: 2, taxonomy: { genres: ["rpg"], themes: ["fantasy"] } },
+    { ...fixtureGame("exact-match", [{ ...inner, id: "id-8", languages: ["en"], nsfw: true }]), originalTitle: "Survival", popularity: 1, contentAdvisory: { nsfw: true }, taxonomy: { genres: ["rpg"], themes: ["fantasy"] } },
+  ];
+  const syntheticCatalog = normalizeCatalog(
+    { registryVersion: 1, games: Object.fromEntries(synthetic.map((g) => [g.slug, g])) },
+    synthetic.map((g, idx) => ({ ...listEntry, id: `id-${idx}`, forkName: `Creator-${idx}`, pagesUrl: `https://webrpg.org/Creator-${idx}/index.html`, meta: { gameSlug: g.slug, playable: true } })),
+  );
+  const syntheticIndex = makeSearchIndex(syntheticCatalog.games, "en");
+  assert(syntheticIndex.every((row) => !forbiddenKeys.some((key) => Object.hasOwn(row, key))));
+
+  assert.deepEqual(
+    searchGames(syntheticIndex, "Survival", { nsfw: true }).map((g) => g.slug),
+    ["exact-alias", "exact-match", "prefix-match", "token-match", "tag-only-hi", "tag-only-tie-a", "tag-only-tie-b", "tag-only-zero", "tag-only-unranked"],
+  );
+  assert.deepEqual(
+    searchGames(syntheticIndex, "Survival", { nsfw: false }).map((g) => g.slug),
+    ["exact-alias", "prefix-match", "token-match", "tag-only-hi", "tag-only-tie-a", "tag-only-tie-b", "tag-only-zero", "tag-only-unranked"],
+  );
+  assert.deepEqual(
+    searchGames(syntheticIndex, "", { genre: "survival", language: "zh-Hans", nsfw: true }).map((g) => g.slug),
+    ["tag-only-hi", "tag-only-tie-a", "tag-only-tie-b", "tag-only-zero", "tag-only-unranked"],
+  );
+
+  // Dynamic live-catalog invariants: index privacy, filtered popularity ordering, and exact-title precedence.
+  const real = normalizeCatalog(rawGames, rawList, snapshot.source);
+  for (const locale of LOCALES) {
+    const idx = makeSearchIndex(real.games, locale);
+    assert(idx.every((row) => !forbiddenKeys.some((key) => Object.hasOwn(row, key))));
+  }
+
+  const indexEn = makeSearchIndex(real.games, "en");
+  const indexZh = makeSearchIndex(real.games, "zh-Hans");
+  const orderedLive = sortedGames(real.games, "en");
+
+  // Dynamically pick a (genre, language) filter pair with >= 2 games (preferring distinct popularity levels).
+  const filterCounts = new Map();
+  for (const game of real.games) {
+    const tags = new Set([...game.genres, ...game.themes]);
+    for (const tag of tags) {
+      for (const lang of new Set(game.languages)) {
+        const key = `${tag}\0${lang}`;
+        const bucket = filterCounts.get(key) || { count: 0, pops: new Set() };
+        bucket.count += 1;
+        bucket.pops.add(game.popularity ?? -1);
+        filterCounts.set(key, bucket);
+      }
+    }
+  }
+  const bestFilter = [...filterCounts.entries()]
+    .filter(([, stats]) => stats.count >= 2)
+    .sort((a, b) => b[1].pops.size - a[1].pops.size || b[1].count - a[1].count || a[0].localeCompare(b[0], "en"))[0];
+  const filterOpts = bestFilter
+    ? { genre: bestFilter[0].split("\0")[0], language: bestFilter[0].split("\0")[1], nsfw: true }
+    : { nsfw: true };
+  const filtered = searchGames(indexZh, "", filterOpts);
+  const expectedFiltered = orderedLive.filter(
+    (g) => (!filterOpts.genre || g.genres.includes(filterOpts.genre) || g.themes.includes(filterOpts.genre))
+      && (!filterOpts.language || g.languages.includes(filterOpts.language)),
+  );
+  assert.deepEqual(filtered.map((g) => g.slug), expectedFiltered.map((g) => g.slug));
+
+  // Dynamically pick a live game whose normalized title is unique among higher-ranked works and matches >= 2 works.
+  const exactTitlesOf = (g) => new Set([g.slug, g.titleByLocale.en, g.originalTitle, ...(g.aliases || [])].map(normalizeSearchText).filter(Boolean));
+  const liveExactCandidate = orderedLive.find((game, idx) => {
+    const normTitle = normalizeSearchText(game.titleByLocale.en);
+    if (!normTitle) return false;
+    if (orderedLive.slice(0, idx).some((higher) => exactTitlesOf(higher).has(normTitle))) return false;
+    return orderedLive.some((other) => other.slug !== game.slug && (
+      normalizeSearchText(other.titleByLocale.en).includes(normTitle)
+      || [...other.genres, ...other.themes].some((t) => normalizeSearchText(taxonomyLabel(t, "en")) === normTitle)
+    ));
+  });
+  if (liveExactCandidate) {
+    const hits = searchGames(indexEn, liveExactCandidate.titleByLocale.en, { nsfw: true });
+    assert.equal(hits[0]?.slug, liveExactCandidate.slug);
+    assert(hits.length > 1);
+  }
+});
+
+test("sparse no-taxonomy catalog stress test: search, ranking, filtering, and privacy still function with empty genres and themes", () => {
+  const forbiddenKeys = ["popularity", "rating", "editorialRating", "aggregateRating", "assessmentNote"];
+  const sparseGames = [
+    {
+      ...fixtureGame("sparse-dev-match", [{ ...inner, id: "sp-0", languages: ["en", "zh-Hans"], nsfw: false }]),
+      originalTitle: "Untagged Chronicle",
+      developers: [{ name: "Eclipse Works", url: null }],
+      popularity: 9,
+      taxonomy: { genres: [], themes: [] },
+    },
+    {
+      ...fixtureGame("sparse-token-match", [{ ...inner, id: "sp-1", languages: ["en", "ja"], nsfw: false }]),
+      originalTitle: "Moonlight Eclipse Story",
+      popularity: 8,
+      taxonomy: { genres: [], themes: [] },
+    },
+    {
+      ...fixtureGame("sparse-prefix-match", [{ ...inner, id: "sp-2", languages: ["en"], nsfw: false }]),
+      originalTitle: "Eclipse Rising",
+      popularity: 4,
+      taxonomy: { genres: [], themes: [] },
+    },
+    {
+      ...fixtureGame("sparse-exact-alias", [{ ...inner, id: "sp-3", languages: ["zh-Hans"], nsfw: false }]),
+      originalTitle: "Shadow Horizon",
+      aliases: { en: ["Eclipse"], "zh-Hans": ["日蚀"] },
+      popularity: 2,
+      taxonomy: undefined,
+    },
+    {
+      ...fixtureGame("sparse-exact-title", [{ ...inner, id: "sp-4", languages: ["en"], nsfw: true }]),
+      originalTitle: "Eclipse",
+      popularity: 1,
+      contentAdvisory: { nsfw: true },
+      taxonomy: { genres: [], themes: [] },
+    },
+    {
+      ...fixtureGame("sparse-diacritic", [{ ...inner, id: "sp-5", languages: ["pt"], nsfw: false }]),
+      originalTitle: "1889: O Último Império",
+      popularity: null,
+      taxonomy: { genres: [], themes: [] },
+    },
+  ];
+  const sparseCatalog = normalizeCatalog(
+    { registryVersion: 1, games: Object.fromEntries(sparseGames.map((g) => [g.slug, g])) },
+    sparseGames.map((g, idx) => ({
+      ...listEntry,
+      id: `sp-${idx}`,
+      forkName: `Sparse-${idx}`,
+      pagesUrl: `https://webrpg.org/Sparse-${idx}/index.html`,
+      meta: { gameSlug: g.slug, playable: true },
+    })),
+  );
+
+  assert.equal(sparseCatalog.games.length, sparseGames.length);
+  assert(sparseCatalog.games.every((g) => g.genres.length === 0 && g.themes.length === 0));
+  const sparseSlugs = [...new Set(sparseCatalog.games.flatMap((g) => [...g.genres, ...g.themes]))];
+  assert.equal(sparseSlugs.length, 0);
+
+  for (const locale of LOCALES) {
+    const idx = makeSearchIndex(sparseCatalog.games, locale);
+    assert.equal(idx.length, sparseGames.length);
+    assert(idx.every((row) => row.genres.length === 0 && row.themes.length === 0));
+    assert(idx.every((row) => !forbiddenKeys.some((key) => Object.hasOwn(row, key))));
+    assert.deepEqual(
+      idx.map((row) => row.slug),
+      sortedGames(sparseCatalog.games, locale).map((g) => g.slug),
+    );
+  }
+
+  const indexEn = makeSearchIndex(sparseCatalog.games, "en");
+  const indexZh = makeSearchIndex(sparseCatalog.games, "zh-Hans");
+
+  assert.deepEqual(
+    searchGames(indexEn, "Eclipse", { nsfw: true }).map((g) => g.slug),
+    ["sparse-exact-alias", "sparse-exact-title", "sparse-prefix-match", "sparse-token-match", "sparse-dev-match"],
+  );
+  assert.deepEqual(
+    searchGames(indexEn, "Eclipse", { nsfw: false }).map((g) => g.slug),
+    ["sparse-exact-alias", "sparse-prefix-match", "sparse-token-match", "sparse-dev-match"],
+  );
+  assert.deepEqual(
+    searchGames(indexEn, "eclipse works", { nsfw: true }).map((g) => g.slug),
+    ["sparse-dev-match"],
+  );
+  assert.deepEqual(
+    searchGames(indexEn, "1889: O Ultimo Imperio", { nsfw: true }).map((g) => g.slug),
+    ["sparse-diacritic"],
+  );
+  assert.deepEqual(
+    searchGames(indexZh, "日蚀", { nsfw: true }).map((g) => g.slug),
+    ["sparse-exact-alias"],
+  );
+  assert.deepEqual(
+    searchGames(indexZh, "", { language: "zh-Hans", nsfw: true }).map((g) => g.slug),
+    ["sparse-dev-match", "sparse-exact-alias"],
+  );
+  assert.deepEqual(searchGames(indexEn, "", { genre: "rpg", nsfw: true }), []);
 });
