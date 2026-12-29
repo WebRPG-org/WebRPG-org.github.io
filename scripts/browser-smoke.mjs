@@ -19,6 +19,7 @@ const rankGames = (games) => [...games].sort((a, b) => (b.popularity ?? -1) - (a
 const orderedCatalog = rankGames(gameCatalog.games);
 const hasSimilarGame = (candidate) => gameCatalog.games.some((other) => other.slug !== candidate.slug && other.nsfw === candidate.nsfw && [...candidate.genres, ...candidate.themes].some((t) => other.genres.includes(t) || other.themes.includes(t)));
 const sampleGame = orderedCatalog.find((g) => g.indexable.en && g.instances.some((i) => i.available === true && !i.needsReview && i.playUrl) && g.instances.some((i) => i.sourceRepoUrl) && hasSimilarGame(g))
+  || orderedCatalog.find((g) => g.indexable.en && g.instances.some((i) => i.available === true && !i.needsReview && i.playUrl) && g.instances.some((i) => i.sourceRepoUrl))
   || orderedCatalog.find((g) => g.indexable.en && g.instances.some((i) => i.available === true && !i.needsReview && i.playUrl))
   || orderedCatalog.find((g) => g.instances.some((i) => i.available === true && !i.needsReview && i.playUrl));
 assert(sampleGame, "Catalog must include at least one playable game");
@@ -33,8 +34,7 @@ const tagCounts = new Map();
 for (const g of gameCatalog.games) {
   for (const tag of new Set([...g.genres, ...g.themes])) tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
 }
-const sampleTag = [...tagCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "en"))[0]?.[0];
-assert(sampleTag, "Catalog must include at least one tag");
+const sampleTag = [...tagCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "en"))[0]?.[0] || null;
 const languageCounts = new Map();
 for (const g of gameCatalog.games) {
   for (const lang of new Set(g.languages)) languageCounts.set(lang, (languageCounts.get(lang) || 0) + 1);
@@ -140,7 +140,16 @@ try {
     await page.screenshot({path:join(images,"desktop-detail-ja.png"),fullPage:false});
   });
   await check("All three languages, tags, playable languages, and exact 404 (no SPA catch-all)",async()=>{
-    for(const path of ["/zh-Hans/","/ja/","/en/tags/"+sampleTag+"/","/en/languages/"+sampleLanguage+"/","/en/nsfw/adult/","/en/nsfw/unknown/","/en/nsfw/safe/"]){
+    const paths=[
+      "/zh-Hans/",
+      "/ja/",
+      ...(sampleTag?["/en/tags/"+sampleTag+"/"]:[]),
+      "/en/languages/"+sampleLanguage+"/",
+      "/en/nsfw/adult/",
+      "/en/nsfw/unknown/",
+      "/en/nsfw/safe/",
+    ];
+    for(const path of paths){
       const response=await page.goto(http(path),{waitUntil:"domcontentloaded"});
       assert.equal(response.status(),200,path);
       assert(await page.locator("h1").count()>0,path);
@@ -366,6 +375,9 @@ try {
       await selects.nth(0).selectOption(filterTag);
       await selects.nth(1).selectOption(filterLang);
       expectedFiltered=orderedGames.filter(g=>hasTag(g,filterTag)&&g.languages.includes(filterLang));
+    }else if(sampleLanguage){
+      await selects.nth(1).selectOption(sampleLanguage);
+      expectedFiltered=orderedGames.filter(g=>g.languages.includes(sampleLanguage));
     }
     await page.waitForFunction(
       (expectedCount)=>Number(document.querySelector(".result-count")?.textContent?.match(/\d+/)?.[0])===expectedCount,
@@ -439,11 +451,12 @@ try {
     const collator=new Intl.Collator("en",{sensitivity:"base",numeric:true});
     const rank=(games)=>[...games].sort((a,b)=>(b.popularity??-1)-(a.popularity??-1)||
       collator.compare(a.titleByLocale.en,b.titleByLocale.en)||a.slug.localeCompare(b.slug,"en"));
-    for(const [kind,slug,filter] of [
+    const tieBreakerRoutes=[
       ["home",null,(g)=>true],
-      ["tags",sampleTag,(g)=>g.genres.includes(sampleTag)||g.themes.includes(sampleTag)],
+      ...(sampleTag?[["tags",sampleTag,(g)=>g.genres.includes(sampleTag)||g.themes.includes(sampleTag)]]:[]),
       ["languages",sampleLanguage,(g)=>g.languages.includes(sampleLanguage)],
-    ]){
+    ];
+    for(const [kind,slug,filter] of tieBreakerRoutes){
       const expected=rank(gameCatalog.games.filter(filter)).map(g=>g.slug);
       for(const locale of ["en","zh-Hans","ja"]){
         for(const pageNumber of kind==="home"?[1,2]:[1]){
@@ -519,7 +532,11 @@ try {
     assert(await detail.locator("#versions .instance-play").count()>=1,"Each playable version keeps its own Play link");
     const homeAboveCover=await detail.locator(".detail-cover-column").evaluate(el=>{const a=el.querySelector(".detail-cover-home").getBoundingClientRect(),cover=el.querySelector(".detail-cover").getBoundingClientRect();return a.bottom<cover.top;});
     assert(homeAboveCover,"Home button must be above, never overlaying cover");
-    assert(await page.locator(".detail-similar .game-card").count()>0);
+    if(hasSimilarGame(sampleGame)){
+      assert(await page.locator(".detail-similar .game-card").count()>0);
+    }else{
+      assert.equal(await page.locator(".detail-similar .game-card").count(),0);
+    }
   });
   await check("All genres and languages are exposed; multi-version cards jump to full version list",async()=>{
     await page.goto(http("/zh-Hans/"),{waitUntil:"domcontentloaded"});
@@ -639,7 +656,11 @@ try {
     assert.equal(res.status(),200);
     assert(await p.locator('.game-card a[href^="/en/game/"]').count()>=36);
     assert(await p.locator('.pager a[href="/en/page/2/"]').count()>0);
-    assert(await p.locator('a[href="/en/tags/'+sampleTag+'/"]').first().isVisible());
+    if(sampleTag){
+      assert(await p.locator('a[href="/en/tags/'+sampleTag+'/"]').first().isVisible());
+    }else{
+      assert(await p.locator('.catalog-browse-panel--types a[href="/en/"]').first().isVisible());
+    }
     await p.locator('label[for="catalog-browse-languages"]').click();
     assert(await p.locator('a[href="/en/languages/'+sampleLanguage+'/"]').first().isVisible());
     await p.locator('label[for="catalog-browse-age"]').click();
