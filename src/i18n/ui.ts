@@ -105,21 +105,8 @@ export function playableLanguageDescription(code: string, locale: Locale, count:
   return "浏览实际游玩实例支持" + name + "的 " + count + " 部游戏作品。这里按照游戏版本的真实语言进行分类，与 WebRPG 网站的界面语言相互独立。";
 }
 
-const TAXONOMY: Record<string, Partial<Record<Locale, string>>> = {
-  "rpg": { en: "RPG", "zh-Hans": "角色扮演", ja: "RPG" },
-  "visual-novel": { en: "Visual novel", "zh-Hans": "视觉小说", ja: "ビジュアルノベル" },
-  "horror": { en: "Horror", "zh-Hans": "恐怖", ja: "ホラー" },
-  "fantasy": { en: "Fantasy", "zh-Hans": "奇幻", ja: "ファンタジー" },
-  "adventure": { en: "Adventure", "zh-Hans": "冒险", ja: "アドベンチャー" },
-  "puzzle": { en: "Puzzle", "zh-Hans": "解谜", ja: "パズル" },
-  "drama": { en: "Drama", "zh-Hans": "剧情", ja: "ドラマ" },
-  "comedy": { en: "Comedy", "zh-Hans": "喜剧", ja: "コメディ" },
-  "romance": { en: "Romance", "zh-Hans": "恋爱", ja: "恋愛" },
-  "mystery": { en: "Mystery", "zh-Hans": "悬疑", ja: "ミステリー" },
-  "action": { en: "Action", "zh-Hans": "动作", ja: "アクション" },
-  "full-game": { en: "Full game", "zh-Hans": "完整游戏", ja: "ゲーム本編" },
-};
-export const taxonomyLabel = (key: string, locale: Locale) => TAXONOMY[key]?.[locale] || key.replace(/-/g, " ");
+import { taxonomyLabel } from "./taxonomy.ts";
+export { taxonomyLabel };
 export const langLabel = (code: string, locale: Locale) => {
   try { return new Intl.DisplayNames([locale], { type: "language" }).of(code) || code; }
   catch { return code; }

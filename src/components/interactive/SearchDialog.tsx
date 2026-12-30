@@ -3,12 +3,8 @@ import * as React from "react";
 import { Search, X } from "lucide-react";
 import { Input } from "@/components/ui/pixelact-ui/input";
 import { UI, langLabel, taxonomyLabel, type Locale } from "@/i18n/ui";
+import { searchCatalog, type SearchEntry } from "@/lib/search";
 
-type SearchEntry = {
-  slug: string; href: string; title: string; originalTitle: string; aliases: string[];
-  summary: string; genres: string[]; themes: string[]; languages: string[];
-  nsfw: boolean | "unknown"; searchText: string; coverUrl: string | null;
-};
 type Props = {locale: Locale; indexUrl: string; availableLanguages: string[]; availableTags: string[]};
 export default function SearchDialog({ locale, indexUrl, availableLanguages, availableTags }: Props) {
   const copy = UI[locale];
@@ -49,15 +45,10 @@ export default function SearchDialog({ locale, indexUrl, availableLanguages, ava
     else opener.current?.focus();
   }, [open]);
 
-  const results = React.useMemo(() => {
-    const normalized = query.normalize("NFKC").toLocaleLowerCase().trim();
-    return (index || []).filter((item) =>
-      (!normalized || item.searchText.includes(normalized)) &&
-      (!language || item.languages.includes(language)) &&
-      (!tag || item.genres.includes(tag) || item.themes.includes(tag)) &&
-      (includeUnrated || item.nsfw === false)
-    );
-  }, [query, index, language, tag, includeUnrated]);
+  const results = React.useMemo(
+    () => searchCatalog(index || [], query, { language, genre: tag, nsfw: includeUnrated }),
+    [query, index, language, tag, includeUnrated],
+  );
 
   const limited = results.slice(0, visibleCount);
   const searchKey = JSON.stringify([query.trim(), language, tag, includeUnrated]);

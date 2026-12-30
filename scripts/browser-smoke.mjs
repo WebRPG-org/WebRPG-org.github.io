@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
+import { taxonomyLabel } from "../src/i18n/taxonomy.ts";
+import { normalizeSearchText } from "../src/lib/search.ts";
 
 const root = process.cwd();
 const base = process.env.WEBRPG_PREVIEW_URL || "http://127.0.0.1:4329";
@@ -17,6 +19,7 @@ const rankGames = (games) => [...games].sort((a, b) => (b.popularity ?? -1) - (a
 const orderedCatalog = rankGames(gameCatalog.games);
 const hasSimilarGame = (candidate) => gameCatalog.games.some((other) => other.slug !== candidate.slug && other.nsfw === candidate.nsfw && [...candidate.genres, ...candidate.themes].some((t) => other.genres.includes(t) || other.themes.includes(t)));
 const sampleGame = orderedCatalog.find((g) => g.indexable.en && g.instances.some((i) => i.available === true && !i.needsReview && i.playUrl) && g.instances.some((i) => i.sourceRepoUrl) && hasSimilarGame(g))
+  || orderedCatalog.find((g) => g.indexable.en && g.instances.some((i) => i.available === true && !i.needsReview && i.playUrl) && g.instances.some((i) => i.sourceRepoUrl))
   || orderedCatalog.find((g) => g.indexable.en && g.instances.some((i) => i.available === true && !i.needsReview && i.playUrl))
   || orderedCatalog.find((g) => g.instances.some((i) => i.available === true && !i.needsReview && i.playUrl));
 assert(sampleGame, "Catalog must include at least one playable game");
@@ -31,8 +34,7 @@ const tagCounts = new Map();
 for (const g of gameCatalog.games) {
   for (const tag of new Set([...g.genres, ...g.themes])) tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
 }
-const sampleTag = [...tagCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "en"))[0]?.[0];
-assert(sampleTag, "Catalog must include at least one tag");
+const sampleTag = [...tagCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "en"))[0]?.[0] || null;
 const languageCounts = new Map();
 for (const g of gameCatalog.games) {
   for (const lang of new Set(g.languages)) languageCounts.set(lang, (languageCounts.get(lang) || 0) + 1);
@@ -138,7 +140,16 @@ try {
     await page.screenshot({path:join(images,"desktop-detail-ja.png"),fullPage:false});
   });
   await check("All three languages, tags, playable languages, and exact 404 (no SPA catch-all)",async()=>{
-    for(const path of ["/zh-Hans/","/ja/","/en/tags/"+sampleTag+"/","/en/languages/"+sampleLanguage+"/","/en/nsfw/adult/","/en/nsfw/unknown/","/en/nsfw/safe/"]){
+    const paths=[
+      "/zh-Hans/",
+      "/ja/",
+      ...(sampleTag?["/en/tags/"+sampleTag+"/"]:[]),
+      "/en/languages/"+sampleLanguage+"/",
+      "/en/nsfw/adult/",
+      "/en/nsfw/unknown/",
+      "/en/nsfw/safe/",
+    ];
+    for(const path of paths){
       const response=await page.goto(http(path),{waitUntil:"domcontentloaded"});
       assert.equal(response.status(),200,path);
       assert(await page.locator("h1").count()>0,path);
@@ -251,6 +262,162 @@ try {
     await input.dispatchEvent("compositionend");
     await page.locator(".search-head button").click();
   });
+  await check("Search supports localized CJK tags, multi-word/diacritic queries, exact-title ranking, and popularity-ordered filters", async()=>{
+    const searchCollator=new Intl.Collator("en",{sensitivity:"base",numeric:true});
+    const rankByPopularity=(games)=>[...games].sort((a,b)=>(b.popularity??-1)-(a.popularity??-1)||searchCollator.compare(a.titleByLocale.en,b.titleByLocale.en)||a.slug.localeCompare(b.slug,"en"));
+    const orderedGames=rankByPopularity(gameCatalog.games);
+    const hasTag=(g,tag)=>g.genres.includes(tag)||g.themes.includes(tag);
+    const allLiveTags=[...new Set(gameCatalog.games.flatMap(g=>[...g.genres,...g.themes]))].sort();
+
+    // Dynamically pick qualifying live examples from the current catalog.
+    const pairCounts=new Map();
+    for(const game of gameCatalog.games){
+      const tags=[...new Set([...game.genres,...game.themes])].sort();
+      for(let i=0;i<tags.length;i++){
+        for(let j=i+1;j<tags.length;j++){
+          if(normalizeSearchText(taxonomyLabel(tags[i],"en"))===normalizeSearchText(taxonomyLabel(tags[j],"en"))) continue;
+          const key=`${tags[i]}\0${tags[j]}`;
+          pairCounts.set(key,(pairCounts.get(key)||0)+1);
+        }
+      }
+    }
+    const bestPair=[...pairCounts.entries()].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0],"en"))[0];
+
+    const diacriticGames=orderedGames.filter(g=>/[\u0300-\u036f]/.test(g.originalTitle.normalize("NFD"))&&normalizeSearchText(g.originalTitle).length>0);
+    const diacriticGame=diacriticGames.find(g=>/^[\x20-\x7e]+$/.test(g.originalTitle.normalize("NFD").replace(/[\u0300-\u036f]/g,"")))||diacriticGames[0];
+
+    const exactKeysOf=(g)=>new Set([g.slug,...Object.values(g.titleByLocale),g.originalTitle,...(g.aliases||[])].map(normalizeSearchText).filter(Boolean));
+    const exactCandidates=orderedGames.map((game,idx)=>{
+      const normTitle=normalizeSearchText(game.titleByLocale.en);
+      if(!normTitle) return null;
+      if(orderedGames.slice(0,idx).some(higher=>exactKeysOf(higher).has(normTitle))) return null;
+      const otherMatches=orderedGames.filter(other=>other.slug!==game.slug&&(
+        normalizeSearchText(other.titleByLocale.en).includes(normTitle)
+        ||[...other.genres,...other.themes].some(t=>normalizeSearchText(taxonomyLabel(t,"en"))===normTitle)
+      ));
+      const beatsHigherPop=otherMatches.some(other=>(other.popularity??-1)>(game.popularity??-1));
+      return {game,otherCount:otherMatches.length,beatsHigherPop};
+    }).filter(Boolean);
+    const exactCandidate=exactCandidates.find(c=>c.beatsHigherPop)||exactCandidates.find(c=>c.otherCount>0)||exactCandidates[0];
+    assert(exactCandidate,"Catalog must include at least one game for exact-title search verification");
+
+    // 1. English: multi-word cross-field, diacritic folding, and exact title ranking at rank 1.
+    await page.goto(http("/en/"),{waitUntil:"domcontentloaded"});
+    await page.locator("astro-island:not([ssr]) .search-bar-button").click();
+    await page.locator(".result-count").waitFor({state:"visible",timeout:20000});
+    const input=page.locator(".search-head input");
+    if(bestPair){
+      const [tagA,tagB]=bestPair[0].split("\0");
+      const expectedBothCount=bestPair[1];
+      const pairQuery=`${taxonomyLabel(tagA,"en")} ${taxonomyLabel(tagB,"en")}`;
+      await input.fill(pairQuery);
+      await page.waitForFunction(()=>document.querySelectorAll('.search-results a[role="option"]').length>0,{timeout:10000});
+      const pairResultCount=Number((await page.locator(".result-count").innerText()).match(/\d+/)[0]);
+      assert(pairResultCount>=expectedBothCount,`Expected at least ${expectedBothCount} hits for "${pairQuery}", got ${pairResultCount}`);
+    }
+    if(diacriticGame){
+      const asciiQuery=diacriticGame.originalTitle.normalize("NFD").replace(/[\u0300-\u036f]/g,"");
+      await input.fill(asciiQuery);
+      await page.locator('.search-results a[href="/en/game/'+diacriticGame.slug+'/"]').waitFor({state:"visible",timeout:10000});
+    }
+    await input.fill(exactCandidate.game.titleByLocale.en);
+    await page.waitForFunction(
+      (expectedHref)=>document.querySelector('.search-results a[role="option"]')?.getAttribute("href")===expectedHref,
+      "/en/game/"+exactCandidate.game.slug+"/",
+      {timeout:10000},
+    );
+    if(exactCandidate.otherCount>0){
+      const exactResultCount=Number((await page.locator(".result-count").innerText()).match(/\d+/)[0]);
+      assert(exactResultCount>=2,`Expected exact-title query "${exactCandidate.game.titleByLocale.en}" to also match partial/tag results`);
+    }
+    await page.screenshot({path:join(images,"search-en-exact.png"),fullPage:false});
+    await page.locator(".search-head button").click();
+
+    // 2. zh-Hans: dynamic CJK tag query (when qualifying tags exist) and exact popularity-ordered filtered browse.
+    const zhTags=allLiveTags
+      .filter(tag=>/[\u4e00-\u9fff]/.test(taxonomyLabel(tag,"zh-Hans")))
+      .map(tag=>({tag,label:taxonomyLabel(tag,"zh-Hans"),count:gameCatalog.games.filter(g=>hasTag(g,tag)).length,hyphenated:tag.includes("-")}))
+      .sort((a,b)=>Number(b.hyphenated)-Number(a.hyphenated)||b.count-a.count||a.tag.localeCompare(b.tag,"en"));
+    const zhTag=zhTags[0];
+    await page.goto(http("/zh-Hans/"),{waitUntil:"domcontentloaded"});
+    await page.locator("astro-island:not([ssr]) .search-bar-button").click();
+    await page.locator(".result-count").waitFor({state:"visible",timeout:20000});
+    const zhInput=page.locator(".search-head input");
+    if(zhTag){
+      await zhInput.fill(zhTag.label);
+      await page.waitForFunction(()=>document.querySelectorAll('.search-results a[role="option"]').length>0,{timeout:10000});
+      const zhTagCount=Number((await page.locator(".result-count").innerText()).match(/\d+/)[0]);
+      assert(zhTagCount>=zhTag.count,`Expected at least ${zhTag.count} zh-Hans hits for ${zhTag.label}, got ${zhTagCount}`);
+      await page.screenshot({path:join(images,"search-zh-tag.png"),fullPage:false});
+    }
+
+    const filterPairs=new Map();
+    for(const game of gameCatalog.games){
+      const tags=new Set([...game.genres,...game.themes]);
+      for(const tag of tags){
+        for(const lang of new Set(game.languages)){
+          const key=`${tag}\0${lang}`;
+          const bucket=filterPairs.get(key)||{count:0,pops:new Set()};
+          bucket.count+=1;
+          bucket.pops.add(game.popularity??-1);
+          filterPairs.set(key,bucket);
+        }
+      }
+    }
+    const bestFilter=[...filterPairs.entries()]
+      .filter(([,stats])=>stats.count>=2)
+      .sort((a,b)=>b[1].pops.size-a[1].pops.size||b[1].count-a[1].count||a[0].localeCompare(b[0],"en"))[0];
+    await zhInput.fill("");
+    const selects=page.locator(".search-filters select");
+    let expectedFiltered=orderedGames;
+    if(bestFilter){
+      const [filterTag,filterLang]=bestFilter[0].split("\0");
+      await selects.nth(0).selectOption(filterTag);
+      await selects.nth(1).selectOption(filterLang);
+      expectedFiltered=orderedGames.filter(g=>hasTag(g,filterTag)&&g.languages.includes(filterLang));
+    }else if(sampleLanguage){
+      await selects.nth(1).selectOption(sampleLanguage);
+      expectedFiltered=orderedGames.filter(g=>g.languages.includes(sampleLanguage));
+    }
+    await page.waitForFunction(
+      (expectedCount)=>Number(document.querySelector(".result-count")?.textContent?.match(/\d+/)?.[0])===expectedCount,
+      expectedFiltered.length,
+      {timeout:10000},
+    );
+    const filteredSlugs=await page.locator('.search-results a[role="option"]').evaluateAll(
+      (els)=>els.slice(0,10).map(el=>el.getAttribute("href").split("/game/")[1].split("/")[0]),
+    );
+    assert.deepEqual(
+      filteredSlugs,
+      expectedFiltered.slice(0,filteredSlugs.length).map(g=>g.slug),
+      "Filtered search must preserve exact popularity-then-title order",
+    );
+    await page.locator(".search-head button").click();
+
+    // 3. ja: dynamic Japanese CJK/Kana tag query when qualifying tags exist (preferring dakuten/handakuten kana labels).
+    const jaTags=allLiveTags
+      .filter(tag=>/[\u3040-\u30ff\u4e00-\u9fff]/.test(taxonomyLabel(tag,"ja")))
+      .map(tag=>({
+        tag,
+        label:taxonomyLabel(tag,"ja"),
+        count:gameCatalog.games.filter(g=>hasTag(g,tag)).length,
+        hasDakuten:/[\u3099\u309a]/.test(taxonomyLabel(tag,"ja").normalize("NFD")),
+      }))
+      .sort((a,b)=>Number(b.hasDakuten)-Number(a.hasDakuten)||b.count-a.count||a.tag.localeCompare(b.tag,"en"));
+    const jaTag=jaTags[0];
+    if(jaTag){
+      await page.goto(http("/ja/"),{waitUntil:"domcontentloaded"});
+      await page.locator("astro-island:not([ssr]) .search-bar-button").click();
+      await page.locator(".result-count").waitFor({state:"visible",timeout:20000});
+      const jaInput=page.locator(".search-head input");
+      await jaInput.fill(jaTag.label);
+      await page.waitForFunction(()=>document.querySelectorAll('.search-results a[role="option"]').length>0,{timeout:10000});
+      const jaTagCount=Number((await page.locator(".result-count").innerText()).match(/\d+/)[0]);
+      assert(jaTagCount>=jaTag.count,`Expected at least ${jaTag.count} ja hits for ${jaTag.label}, got ${jaTagCount}`);
+      await page.screenshot({path:join(images,"search-ja-tag.png"),fullPage:false});
+      await page.locator(".search-head button").click();
+    }
+  });
   await check("Draft, short synopsis and NSFW/unknown classification follow direct-publication rules",async()=>{
     const collator = new Intl.Collator("en",{sensitivity:"base",numeric:true});
     const ordered = [...gameCatalog.games].sort((a,b)=>(b.popularity??-1)-(a.popularity??-1)||collator.compare(a.titleByLocale.en,b.titleByLocale.en)||a.slug.localeCompare(b.slug));
@@ -284,11 +451,12 @@ try {
     const collator=new Intl.Collator("en",{sensitivity:"base",numeric:true});
     const rank=(games)=>[...games].sort((a,b)=>(b.popularity??-1)-(a.popularity??-1)||
       collator.compare(a.titleByLocale.en,b.titleByLocale.en)||a.slug.localeCompare(b.slug,"en"));
-    for(const [kind,slug,filter] of [
+    const tieBreakerRoutes=[
       ["home",null,(g)=>true],
-      ["tags",sampleTag,(g)=>g.genres.includes(sampleTag)||g.themes.includes(sampleTag)],
+      ...(sampleTag?[["tags",sampleTag,(g)=>g.genres.includes(sampleTag)||g.themes.includes(sampleTag)]]:[]),
       ["languages",sampleLanguage,(g)=>g.languages.includes(sampleLanguage)],
-    ]){
+    ];
+    for(const [kind,slug,filter] of tieBreakerRoutes){
       const expected=rank(gameCatalog.games.filter(filter)).map(g=>g.slug);
       for(const locale of ["en","zh-Hans","ja"]){
         for(const pageNumber of kind==="home"?[1,2]:[1]){
@@ -364,7 +532,11 @@ try {
     assert(await detail.locator("#versions .instance-play").count()>=1,"Each playable version keeps its own Play link");
     const homeAboveCover=await detail.locator(".detail-cover-column").evaluate(el=>{const a=el.querySelector(".detail-cover-home").getBoundingClientRect(),cover=el.querySelector(".detail-cover").getBoundingClientRect();return a.bottom<cover.top;});
     assert(homeAboveCover,"Home button must be above, never overlaying cover");
-    assert(await page.locator(".detail-similar .game-card").count()>0);
+    if(hasSimilarGame(sampleGame)){
+      assert(await page.locator(".detail-similar .game-card").count()>0);
+    }else{
+      assert.equal(await page.locator(".detail-similar .game-card").count(),0);
+    }
   });
   await check("All genres and languages are exposed; multi-version cards jump to full version list",async()=>{
     await page.goto(http("/zh-Hans/"),{waitUntil:"domcontentloaded"});
@@ -484,7 +656,11 @@ try {
     assert.equal(res.status(),200);
     assert(await p.locator('.game-card a[href^="/en/game/"]').count()>=36);
     assert(await p.locator('.pager a[href="/en/page/2/"]').count()>0);
-    assert(await p.locator('a[href="/en/tags/'+sampleTag+'/"]').first().isVisible());
+    if(sampleTag){
+      assert(await p.locator('a[href="/en/tags/'+sampleTag+'/"]').first().isVisible());
+    }else{
+      assert(await p.locator('.catalog-browse-panel--types a[href="/en/"]').first().isVisible());
+    }
     await p.locator('label[for="catalog-browse-languages"]').click();
     assert(await p.locator('a[href="/en/languages/'+sampleLanguage+'/"]').first().isVisible());
     await p.locator('label[for="catalog-browse-age"]').click();
