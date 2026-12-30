@@ -286,7 +286,7 @@ try {
     const diacriticGames=orderedGames.filter(g=>/[\u0300-\u036f]/.test(g.originalTitle.normalize("NFD"))&&normalizeSearchText(g.originalTitle).length>0);
     const diacriticGame=diacriticGames.find(g=>/^[\x20-\x7e]+$/.test(g.originalTitle.normalize("NFD").replace(/[\u0300-\u036f]/g,"")))||diacriticGames[0];
 
-    const exactKeysOf=(g)=>new Set([g.slug,g.titleByLocale.en,g.originalTitle,...(g.aliases||[])].map(normalizeSearchText).filter(Boolean));
+    const exactKeysOf=(g)=>new Set([g.slug,...Object.values(g.titleByLocale),g.originalTitle,...(g.aliases||[])].map(normalizeSearchText).filter(Boolean));
     const exactCandidates=orderedGames.map((game,idx)=>{
       const normTitle=normalizeSearchText(game.titleByLocale.en);
       if(!normTitle) return null;

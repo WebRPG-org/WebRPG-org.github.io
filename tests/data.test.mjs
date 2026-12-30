@@ -6,7 +6,7 @@ import {
   normalizeCatalog, canIndexGameLocale, registerAdapter, adaptGameV1,
   makeSearchIndex, searchGames, sortedGames, LOCALES, PAGE_SIZE,
 } from "../scripts/catalog-core.mjs";
-import { TAXONOMY, taxonomyLabel } from "../src/i18n/taxonomy.ts";
+import { TAXONOMY, taxonomyLabel, taxonomySearchTerms } from "../src/i18n/taxonomy.ts";
 import { normalizeSearchText, tokenizeSearchQuery } from "../src/lib/search.ts";
 const snapshot = JSON.parse(readFileSync(new URL("../.cache/catalog.json", import.meta.url), "utf8"));
 const rawGames = JSON.parse(readFileSync(new URL("../.cache/snapshots/" + snapshot.source.commit + "/games.json", import.meta.url), "utf8"));
@@ -273,7 +273,7 @@ test("regression: external HTTPS cover URL with popularity: null passes catalog 
   assert.equal(game.indexable.en,true);
 });
 
-test("shared taxonomy covers all catalog genres and themes in en, zh-Hans, and ja", () => {
+test("shared taxonomy covers known genres and themes strictly and falls back consistently for unknown live tags", () => {
   assert(Object.keys(TAXONOMY).length > 0, "Shared TAXONOMY table must not be empty");
   for (const [slug, labels] of Object.entries(TAXONOMY)) {
     for (const locale of LOCALES) {
@@ -285,12 +285,16 @@ test("shared taxonomy covers all catalog genres and themes in en, zh-Hans, and j
   const real = normalizeCatalog(rawGames, rawList, snapshot.source);
   const allSlugs = [...new Set(real.games.flatMap((g) => [...g.genres, ...g.themes]))].sort();
   for (const slug of allSlugs) {
-    assert(Object.hasOwn(TAXONOMY, slug), "Missing TAXONOMY entry for " + slug);
+    const isKnown = Object.hasOwn(TAXONOMY, slug);
     for (const locale of LOCALES) {
       const label = taxonomyLabel(slug, locale);
       assert(typeof label === "string" && label.trim().length > 0, `Empty label for ${slug} (${locale})`);
-      assert.equal(label, TAXONOMY[slug][locale], `Label mismatch for ${slug} (${locale})`);
+      const expected = isKnown ? TAXONOMY[slug][locale] : slug.replace(/-/g, " ");
+      assert.equal(label, expected, `Label mismatch for ${slug} (${locale})`);
     }
+    const terms = taxonomySearchTerms(slug);
+    assert(terms.includes(slug), `taxonomySearchTerms missing raw slug for ${slug}`);
+    assert(terms.includes(slug.replace(/-/g, " ")), `taxonomySearchTerms missing spaced fallback for ${slug}`);
   }
 });
 
@@ -495,7 +499,7 @@ test("search applies 4-tier deterministic ranking with popularity tie-breaking a
   assert.deepEqual(filtered.map((g) => g.slug), expectedFiltered.map((g) => g.slug));
 
   // Dynamically pick a live game whose normalized title is unique among higher-ranked works and matches >= 2 works.
-  const exactTitlesOf = (g) => new Set([g.slug, g.titleByLocale.en, g.originalTitle, ...(g.aliases || [])].map(normalizeSearchText).filter(Boolean));
+  const exactTitlesOf = (g) => new Set([g.slug, ...Object.values(g.titleByLocale), g.originalTitle, ...(g.aliases || [])].map(normalizeSearchText).filter(Boolean));
   const liveExactCandidate = orderedLive.find((game, idx) => {
     const normTitle = normalizeSearchText(game.titleByLocale.en);
     if (!normTitle) return false;
@@ -610,4 +614,93 @@ test("sparse no-taxonomy catalog stress test: search, ranking, filtering, and pr
     ["sparse-dev-match", "sparse-exact-alias"],
   );
   assert.deepEqual(searchGames(indexEn, "", { genre: "rpg", nsfw: true }), []);
+});
+
+test("translated-title exact-match collision preserves equal-tier popularity order in tagged and tagless catalogs", () => {
+  for (const taxonomy of [{ genres: ["rpg"], themes: ["survival"] }, { genres: [], themes: [] }]) {
+    const games = [
+      {
+        ...fixtureGame("survival-chronicles", [{ ...inner, id: "tc-0", languages: ["en", "zh-Hans"], nsfw: false }]),
+        originalTitle: "Survival Chronicles",
+        translatedTitles: { "zh-Hans": "Survival" },
+        popularity: 10,
+        taxonomy,
+      },
+      {
+        ...fixtureGame("survival", [{ ...inner, id: "tc-1", languages: ["en"], nsfw: false }]),
+        originalTitle: "Survival",
+        popularity: 5,
+        taxonomy,
+      },
+    ];
+    const catalog = normalizeCatalog(
+      { registryVersion: 1, games: Object.fromEntries(games.map((g) => [g.slug, g])) },
+      games.map((g, idx) => ({
+        ...listEntry,
+        id: `tc-${idx}`,
+        forkName: `Collision-${idx}`,
+        pagesUrl: `https://webrpg.org/Collision-${idx}/index.html`,
+        meta: { gameSlug: g.slug, playable: true },
+      })),
+    );
+    const ordered = sortedGames(catalog.games, "en");
+    const indexEn = makeSearchIndex(catalog.games, "en");
+
+    // Both games share Tier 0 exact match for "Survival" (via zh-Hans translated title vs English title),
+    // so equal-tier editorial popularity order must return [survival-chronicles, survival].
+    assert.deepEqual(
+      searchGames(indexEn, "Survival", { nsfw: true }).map((g) => g.slug),
+      ["survival-chronicles", "survival"],
+    );
+
+    // Exact-title oracle considering all Object.values(titleByLocale) must not expect lower-popularity "survival" at rank 1.
+    const exactTitlesOf = (g) => new Set([g.slug, ...Object.values(g.titleByLocale), g.originalTitle, ...(g.aliases || [])].map(normalizeSearchText).filter(Boolean));
+    assert(exactTitlesOf(ordered[0]).has(normalizeSearchText(ordered[1].titleByLocale.en)));
+  }
+});
+
+test("unknown taxonomy tags fall back consistently across locales and remain searchable", () => {
+  const unknownTag = "future-genre";
+  assert(!Object.hasOwn(TAXONOMY, unknownTag));
+  for (const locale of LOCALES) {
+    assert.equal(taxonomyLabel(unknownTag, locale), "future genre");
+  }
+  assert.deepEqual(taxonomySearchTerms(unknownTag), ["future-genre", "future genre"]);
+
+  const games = [
+    {
+      ...fixtureGame("future-tagged", [{ ...inner, id: "ut-0", languages: ["en", "ja"], nsfw: false }]),
+      originalTitle: "Chrono Drift",
+      popularity: 6,
+      taxonomy: { genres: [unknownTag], themes: [] },
+    },
+    {
+      ...fixtureGame("known-tagged", [{ ...inner, id: "ut-1", languages: ["en", "ja"], nsfw: false }]),
+      originalTitle: "Classic Quest",
+      popularity: 9,
+      taxonomy: { genres: ["rpg"], themes: ["fantasy"] },
+    },
+  ];
+  const catalog = normalizeCatalog(
+    { registryVersion: 1, games: Object.fromEntries(games.map((g) => [g.slug, g])) },
+    games.map((g, idx) => ({
+      ...listEntry,
+      id: `ut-${idx}`,
+      forkName: `UnknownTag-${idx}`,
+      pagesUrl: `https://webrpg.org/UnknownTag-${idx}/index.html`,
+      meta: { gameSlug: g.slug, playable: true },
+    })),
+  );
+
+  for (const locale of LOCALES) {
+    const idx = makeSearchIndex(catalog.games, locale);
+    assert.deepEqual(
+      searchGames(idx, taxonomyLabel(unknownTag, locale), { nsfw: true }).map((g) => g.slug),
+      ["future-tagged"],
+    );
+    assert.deepEqual(
+      searchGames(idx, unknownTag, { nsfw: true }).map((g) => g.slug),
+      ["future-tagged"],
+    );
+  }
 });
